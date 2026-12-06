@@ -23,7 +23,8 @@ import ctypes
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF
 from PySide6.QtGui import (QPixmap, QPainter, QIcon, QAction, QColor, QFont,
-                           QPainterPath, QPen, QBrush, QFontMetrics)
+                           QPainterPath, QPen, QBrush, QFontMetrics,
+                           QRadialGradient)
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -175,8 +176,16 @@ class ShirokoPet(QWidget):
 
         self.pix_normal = QPixmap(os.path.join(ASSETS, "shiroko_sticker.png"))
         self.pix_blink = QPixmap(os.path.join(ASSETS, "shiroko_sticker_blink.png"))
+        self.pix_sleepy = QPixmap(os.path.join(ASSETS, "shiroko_sticker_sleepy.png"))
+        self.pix_happy = QPixmap(os.path.join(ASSETS, "shiroko_sticker_happy.png"))
         if self.pix_normal.isNull():
             raise SystemExit("找不到 assets/shiroko_sticker.png")
+        if self.pix_blink.isNull():
+            self.pix_blink = self.pix_normal
+        if self.pix_sleepy.isNull():
+            self.pix_sleepy = self.pix_blink
+        if self.pix_happy.isNull():
+            self.pix_happy = self.pix_blink
 
         self.scale = 0.30
         self.disp_w = int(self.pix_normal.width() * self.scale)
@@ -756,7 +765,14 @@ class ShirokoPet(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
-        pix = self.pix_blink if self.blinking else self.pix_normal
+        if self.sleeping:
+            pix = self.pix_sleepy
+        elif self.happy_ms > 0:
+            pix = self.pix_happy
+        elif self.blinking:
+            pix = self.pix_blink
+        else:
+            pix = self.pix_normal
 
         breath = math.sin(self.phase) * 2.0
         if self.sleeping:
@@ -779,6 +795,13 @@ class ShirokoPet(QWidget):
         p.scale(sx, sy)
         p.translate(-self.disp_w / 2.0, -self.disp_h)
         p.drawPixmap(0, 0, self.disp_w, self.disp_h, pix)
+
+        # 开心 / 被摸头时在脸颊上加一层腮红，让表情更有层次
+        blush = 0.0
+        if self.happy_ms > 0:
+            blush = min(1.0, self.happy_ms / 400.0)
+        if blush > 0:
+            self.draw_blush(p, blush)
         p.restore()
 
         cy = base_y - self.disp_h / 2.0     # 形象中心，给 Zzz / 气泡定位用
@@ -793,6 +816,22 @@ class ShirokoPet(QWidget):
         # 气泡
         if self.bubble:
             self.draw_bubble(p, self.width() / 2.0, cy - self.disp_h / 2 - 6)
+
+    def draw_blush(self, p, k):
+        """在左右脸颊叠一层柔和的粉色，k 为强度 0~1。"""
+        p.save()
+        p.setPen(Qt.NoPen)
+        for fx in (0.300, 0.640):
+            cx = self.disp_w * fx
+            cy = self.disp_h * 0.600
+            r = self.disp_w * 0.058
+            g = QRadialGradient(QPointF(cx, cy), r)
+            g.setColorAt(0.0, QColor(255, 132, 156, int(120 * k)))
+            g.setColorAt(0.5, QColor(255, 146, 168, int(58 * k)))
+            g.setColorAt(1.0, QColor(255, 160, 180, 0))
+            p.setBrush(QBrush(g))
+            p.drawEllipse(QPointF(cx, cy), r, r * 0.70)
+        p.restore()
 
     def draw_zzz(self, p, cx, cy):
         p.save()

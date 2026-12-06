@@ -6,15 +6,20 @@
 
 ![screenshot](docs/screenshot.png)
 
+四套表情帧（睁眼 / 眨眼 / 困倦 / 弯眼笑）：
+
+![expressions](docs/expressions.png)
+
 ## 特性
 
 - **贴纸化渲染**：白描边 + 灰蓝细边 + 投影，白头发也不会糊在背景里
+- **表情帧**：睁眼 / 眨眼 / 困倦 / 弯眼笑，四套贴图，睡觉和开心时自动切换，还会叠一层腮红
 - **动作系统**：摇摆 / 张望 / 伸懒腰 / 歪头 / 小跳，随机触发，不是死循环
 - **走路溜达**：沿屏幕横移，走完自动回到默认位置
 - **物理手感**：拖拽随速度倾斜拉伸，松手带惯性，落地挤压回弹（弹簧模拟，有过冲）
 - **互动**：单击说话、双击抱抱、摸头会开心（飘心 + 弹跳）
 - **视线跟随**：头会朝鼠标方向轻微转动
-- **待机睡觉**：60 秒无操作闭眼 + 飘 Zzz
+- **待机睡觉**：60 秒无操作眼皮下垂 + 飘 Zzz
 - **默认位置可自定义**：拖到哪，右键「把当前位置设为默认位置」即可
 
 ## 快速开始（Windows）
@@ -82,26 +87,33 @@ python pet.py --demo            # 每 2.4 秒自动切换一个动作
 
 ```bash
 pip install -r requirements-dev.txt
-python make_assets.py
+python make_assets.py      # 抠图 + 贴纸化（重做底图时用）
+python make_eyes.py        # 由贴纸底图生成 眨眼 / 困倦 / 弯眼笑 三帧
+python fix_edge.py         # 修掉左侧被原图画布切断的直边
 ```
 
-会输出 `shiroko_base.png`（干净抠图）和若干贴纸版表情帧。
+`make_eyes.py` 的原理不是「擦掉眼睛再画一条线」，而是像真实眼皮一样**从上往下盖住**，
+所以不会出现白斑、灰块或涂抹条纹；`fix_edge.py` 把原图切出来的竖直断口削成带发缝的轮廓。
 
 ## 目录结构
 
 ```
 shiroko_pet/
 ├─ pet.py                    主程序
-├─ make_assets.py            素材生成（抠图 / 表情 / 贴纸化）
+├─ make_assets.py            素材生成（抠图 / 贴纸化）
+├─ make_eyes.py              表情帧生成（眼皮覆盖）
+├─ fix_edge.py               左侧断口修形
 ├─ setup.bat                 一键安装依赖并启动
 ├─ start.vbs                 静默启动
 ├─ requirements.txt          运行依赖
 ├─ requirements-dev.txt      素材生成依赖
 ├─ assets/
-│  ├─ source.png             原始插画
-│  ├─ shiroko_sticker.png    贴纸版 · 睁眼
-│  ├─ shiroko_sticker_blink.png  贴纸版 · 闭眼
-│  └─ shiroko.png / shiroko_blink.png   早期版本（备用）
+│  ├─ source.png                     原始插画
+│  ├─ shiroko_sticker.png            贴纸版 · 睁眼
+│  ├─ shiroko_sticker_blink.png      贴纸版 · 眨眼
+│  ├─ shiroko_sticker_sleepy.png     贴纸版 · 困倦（睡觉用）
+│  └─ shiroko_sticker_happy.png      贴纸版 · 弯眼笑
+├─ docs/screenshot.png       预览图
 └─ README.md
 ```
 
