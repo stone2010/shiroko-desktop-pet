@@ -18,23 +18,40 @@ import sys
 import json
 import math
 import random
+import time
+import datetime
 
 import ctypes
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF
 from PySide6.QtGui import (QPixmap, QPainter, QIcon, QAction, QColor, QFont,
                            QPainterPath, QPen, QBrush, QFontMetrics,
-                           QRadialGradient)
-from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
+                           QRadialGradient, QLinearGradient, QPolygonF)
+from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu,
+                               QPushButton, QLabel, QVBoxLayout, QHBoxLayout,
+                               QSizePolicy)
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(BASE, "assets")
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后：素材在 _internal 里，存档要写在 exe 旁边
+    BASE = os.path.dirname(os.path.abspath(sys.executable))
+    ASSETS = os.path.join(getattr(sys, "_MEIPASS", BASE), "assets")
+else:
+    BASE = os.path.dirname(os.path.abspath(__file__))
+    ASSETS = os.path.join(BASE, "assets")
 CONFIG_PATH = os.path.join(BASE, "pet_config.json")
 
 # 演示模式：python pet.py --demo  会依次播放所有动作，方便预览
 DEMO = "--demo" in sys.argv
 
 user32 = ctypes.windll.user32
+
+
+def clamp(v, lo=0.0, hi=100.0):
+    try:
+        v = float(v)
+    except Exception:
+        return lo
+    return max(lo, min(hi, v))
 
 
 def load_config():
@@ -128,6 +145,102 @@ WALK_LINES = [
     "稍微走一走。",
 ]
 
+# ---------------- v6：养成系统用的语料 ----------------
+HUNGRY_LINES = [
+    "肚子……在响。",
+    "老师，便利店还开着吗？",
+    "饭团……想吃。",
+    "能量不足了。",
+    "饿的时候，判断力会下降。",
+]
+
+FEED_LINES = [
+    "……谢谢。很好吃。",
+    "嗯。这个饭团，合格。",
+    "海苔是脆的，很好。",
+    "我吃得很慢，别催。",
+    "下次换金枪鱼口味。",
+    "吃饱了，效率会提高。",
+]
+
+FULL_LINES = [
+    "已经吃不下了……",
+    "肚子很饱，先放着吧。",
+    "再吃就要跑不动了。",
+]
+
+DASH_LINES = [
+    "上车，抓紧。",
+    "……风很大。",
+    "骑车上坡的时候，什么都不要想。",
+    "下坡要收力——算了，冲。",
+    "跟上来，老师。",
+]
+
+DASH_END_LINES = [
+    "……到了。",
+    "嗯，比预计快了三秒。",
+    "刹住了。",
+]
+
+NIGHT_LINES = [
+    "这么晚还不睡吗。",
+    "熬夜会影响明天的训练。",
+    "……我也困了。",
+    "深夜的屏幕，有点刺眼。",
+]
+
+TIRED_LINES = [
+    "眼皮……有点重。",
+    "再撑一会儿就好。",
+    "想躺下。",
+]
+
+ANGRY_LINES = [
+    "别、别戳了！",
+    "再戳我要生气了。",
+    "……你在测试我的耐心吗。",
+    "停下。这是警告。",
+]
+
+LEVEL_LINES = {
+    "熟悉": "……我们好像熟了一点。",
+    "亲近": "老师，我现在会主动找你了。",
+    "依赖": "不在的时候，会有点安静。",
+    "最喜欢": "……这是我最喜欢的位置。就在这里。",
+}
+
+# 猜拳
+RPS_SHE_LOST = [
+    "……再来。",
+    "运气而已。",
+    "刚才那局不算。",
+    "下次我会认真。",
+    "哼。",
+]
+RPS_SHE_WON = [
+    "我赢了。",
+    "读你的动作，很简单。",
+    "这就是训练的成果。",
+    "承认吧，老师。",
+]
+RPS_DRAW = [
+    "平局。",
+    "……再来一局。",
+    "我们的判断一样。",
+]
+
+# 属性每分钟自然衰减量
+DECAY = {"hunger": 1.7, "mood": 1.0, "energy": 1.3}
+
+AFF_LEVELS = [(80, "最喜欢"), (60, "依赖"), (40, "亲近"), (20, "熟悉"), (0, "陌生")]
+
+STAT_META = [
+    ("hunger", "饱食", (255, 168, 92)),
+    ("mood", "心情", (255, 128, 158)),
+    ("energy", "体力", (110, 196, 240)),
+]
+
 
 def any_key_pressed():
     keys = [0x20, 0x0D, 0x1B, 0x10, 0x11, 0x12, 0x09, 0x08,
@@ -162,6 +275,258 @@ class Bubble:
     def tick(self, dt):
         self.life -= dt
         return self.life > 0
+
+
+class StatusPanel(QWidget):
+    """点「看看她的状态」弹出的养成面板。"""
+
+    W, H = 306, 244
+
+    def __init__(self, pet):
+        super().__init__()
+        self.pet = pet
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                            | Qt.Tool | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.resize(self.W, self.H)
+        self.fade = 0.0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(16)
+
+    def popup_near(self, anchor_rect):
+        scr = QApplication.primaryScreen().availableGeometry()
+        x = anchor_rect.center().x() - self.W // 2
+        y = anchor_rect.top() - self.H - 8
+        if y < scr.top() + 8:
+            y = anchor_rect.bottom() + 8
+        x = max(scr.left() + 8, min(x, scr.right() - self.W - 8))
+        y = max(scr.top() + 8, min(y, scr.bottom() - self.H - 8))
+        self.move(x, y)
+        self.fade = 0.0
+        self.show()
+        self.raise_()
+
+    def _tick(self):
+        if not self.isVisible():
+            return
+        if self.fade < 1.0:
+            self.fade = min(1.0, self.fade + 0.14)
+            self.update()
+
+    def mousePressEvent(self, ev):
+        self.hide()
+
+    def paintEvent(self, ev):
+        k = self.fade
+        if k <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setOpacity(k)
+
+        # 卡片本体
+        card = QRectF(2, 2, self.W - 4, self.H - 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(28, 32, 44, 46))
+        p.drawRoundedRect(card.adjusted(1, 3, 1, 5), 18, 18)
+        p.setBrush(QColor(253, 253, 255, 247))
+        p.drawRoundedRect(card, 18, 18)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(196, 206, 226, 220), 1.4))
+        p.drawRoundedRect(card, 18, 18)
+
+        # 标题
+        p.setPen(QColor(52, 60, 82))
+        f = QFont("Microsoft YaHei UI", 12, QFont.Bold)
+        p.setFont(f)
+        p.drawText(QRectF(20, 14, 190, 26), Qt.AlignLeft | Qt.AlignVCenter,
+                   "砂狼白子")
+
+        lv = self.pet.level_of()
+        badge_w = 62
+        br = QRectF(self.W - 20 - badge_w, 17, badge_w, 21)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 236, 242))
+        p.drawRoundedRect(br, 10.5, 10.5)
+        p.setPen(QColor(226, 96, 128))
+        f2 = QFont("Microsoft YaHei UI", 8)
+        p.setFont(f2)
+        p.drawText(br, Qt.AlignCenter, lv)
+
+        # 三条属性
+        y = 50
+        for key, label, col in STAT_META:
+            val = self.pet.stats.get(key, 0.0)
+            self._bar(p, 20, y, self.W - 40, label, val, QColor(*col))
+            y += 40
+
+        # 好感度
+        p.setPen(QColor(120, 128, 148))
+        p.setFont(QFont("Microsoft YaHei UI", 8))
+        p.drawText(QRectF(20, y + 2, 120, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   "好感度  %d" % int(self.pet.affection))
+        aff_bar = QRectF(20, y + 20, self.W - 40, 10)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(238, 240, 246))
+        p.drawRoundedRect(aff_bar, 5, 5)
+        r = max(0.0, min(1.0, self.pet.affection / 100.0))
+        if r > 0:
+            g = QLinearGradient(aff_bar.left(), 0, aff_bar.right(), 0)
+            g.setColorAt(0.0, QColor(255, 150, 176))
+            g.setColorAt(1.0, QColor(238, 108, 148))
+            p.setBrush(QBrush(g))
+            p.drawRoundedRect(QRectF(aff_bar.left(), aff_bar.top(),
+                                     max(6.0, aff_bar.width() * r), aff_bar.height()), 5, 5)
+
+        # 底部统计
+        p.setPen(QColor(150, 158, 176))
+        p.setFont(QFont("Microsoft YaHei UI", 8))
+        foot = "陪伴 %d 天 · 互动 %d 次 · 喂食 %d 次" % (
+            self.pet.days_together(), self.pet.counters.get("clicks", 0),
+            self.pet.counters.get("feeds", 0))
+        p.drawText(QRectF(20, self.H - 34, self.W - 40, 20),
+                   Qt.AlignCenter, foot)
+
+    def _bar(self, p, x, y, w, label, val, col):
+        p.setPen(QColor(120, 128, 148))
+        p.setFont(QFont("Microsoft YaHei UI", 8))
+        p.drawText(QRectF(x, y, 60, 16), Qt.AlignLeft | Qt.AlignVCenter, label)
+        p.setPen(QColor(150, 158, 176))
+        p.drawText(QRectF(x + w - 40, y, 40, 16), Qt.AlignRight | Qt.AlignVCenter,
+                   "%d" % int(round(val)))
+        track = QRectF(x, y + 20, w, 10)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(238, 240, 246))
+        p.drawRoundedRect(track, 5, 5)
+        r = max(0.0, min(1.0, val / 100.0))
+        if r <= 0:
+            return
+        c2 = QColor(col)
+        c2 = c2.lighter(118)
+        g = QLinearGradient(track.left(), 0, track.right(), 0)
+        g.setColorAt(0.0, c2)
+        g.setColorAt(1.0, col)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(QRectF(track.left(), track.top(),
+                                 max(6.0, track.width() * r), track.height()), 5, 5)
+
+
+class RPSPanel(QWidget):
+    """和她猜拳。赢了她会不太服气，输了她会得意一下。"""
+
+    HANDS = [("石头", "✊"), ("剪刀", "✌"), ("布", "✋")]
+    BEATS = {0: 1, 1: 2, 2: 0}      # 石头赢剪刀、剪刀赢布、布赢石头
+
+    def __init__(self, pet):
+        super().__init__()
+        self.pet = pet
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                            | Qt.Tool | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setFixedSize(318, 202)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 14)
+        root.setSpacing(9)
+
+        self.title = QLabel("猜拳")
+        self.title.setStyleSheet(
+            "color:#343C52; font-family:'Microsoft YaHei UI';"
+            "font-size:15px; font-weight:bold;")
+        root.addWidget(self.title)
+
+        self.sub = QLabel("输的人，去便利店买饮料。")
+        self.sub.setStyleSheet(
+            "color:#8B94A8; font-family:'Microsoft YaHei UI'; font-size:11px;")
+        root.addWidget(self.sub)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self.btns = []
+        for i, (name, icon) in enumerate(self.HANDS):
+            b = QPushButton("%s\n%s" % (icon, name))
+            b.setFixedHeight(62)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton{background:#F5F7FC; border:1px solid #DCE3F0;"
+                "border-radius:12px; color:#3A4358; font-family:'Microsoft YaHei UI';"
+                "font-size:12px; padding:4px;}"
+                "QPushButton:hover{background:#EDF2FD; border-color:#B9C9E8;}"
+                "QPushButton:pressed{background:#E2EAF9;}")
+            b.clicked.connect(lambda _=False, k=i: self.choose(k))
+            row.addWidget(b, 1)
+            self.btns.append(b)
+        root.addLayout(row)
+
+        self.result = QLabel("")
+        self.result.setAlignment(Qt.AlignCenter)
+        self.result.setStyleSheet(
+            "color:#5A6480; font-family:'Microsoft YaHei UI'; font-size:12px;")
+        self.result.setFixedHeight(22)
+        root.addWidget(self.result)
+        root.addStretch(1)
+
+        self._auto = QTimer(self)
+        self._auto.setSingleShot(True)
+        self._auto.timeout.connect(self.hide)
+        self._round = 0
+
+    def start(self, anchor_rect):
+        for b in self.btns:
+            b.setEnabled(True)
+        self.result.setText("")
+        self.title.setText("猜拳")
+        self.sub.setText("输的人，去便利店买饮料。")
+        self._round = 0
+        scr = QApplication.primaryScreen().availableGeometry()
+        x = anchor_rect.center().x() - self.width() // 2
+        y = anchor_rect.top() - self.height() - 10
+        if y < scr.top() + 8:
+            y = anchor_rect.bottom() + 10
+        x = max(scr.left() + 8, min(x, scr.right() - self.width() - 8))
+        y = max(scr.top() + 8, min(y, scr.bottom() - self.height() - 8))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self._auto.start(20000)
+
+    def choose(self, mine):
+        for b in self.btns:
+            b.setEnabled(False)
+        hers = random.randrange(3)
+        n_mine, n_hers = self.HANDS[mine][0], self.HANDS[hers][0]
+        if mine == hers:
+            self.result.setText("你出%s，她出%s —— 平局" % (n_mine, n_hers))
+            self.pet.on_rps("draw")
+        elif self.BEATS[mine] == hers:
+            self.result.setText("你出%s，她出%s —— 你赢了" % (n_mine, n_hers))
+            self.pet.on_rps("win")
+        else:
+            self.result.setText("你出%s，她出%s —— 她赢了" % (n_mine, n_hers))
+            self.pet.on_rps("lose")
+        self._round += 1
+        self.title.setText("第 %d 局" % self._round)
+        self.sub.setText("想再来一局就继续点。")
+        for b in self.btns:
+            b.setEnabled(True)
+        self._auto.start(20000)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        card = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(28, 32, 44, 46))
+        p.drawRoundedRect(card.adjusted(1, 3, 1, 5), 18, 18)
+        p.setBrush(QColor(253, 253, 255, 250))
+        p.drawRoundedRect(card, 18, 18)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(196, 206, 226, 220), 1.4))
+        p.drawRoundedRect(card, 18, 18)
 
 
 class ShirokoPet(QWidget):
@@ -258,9 +623,26 @@ class ShirokoPet(QWidget):
 
         # ---- 默认位置（可配置，存在 pet_config.json）----
         self.cfg = load_config()
+
+        # ---- 养成数据（同样存在 pet_config.json）----
+        self.load_progress()
+        self.panel = None
+        self.rps = None
+        self.dash_speed = 2.6           # 平时走路速度，骑车冲刺时临时拉高
+        self.dashing = False
+        self.speed_lines = []           # 冲刺时的风线
+        self.click_times = []           # 用于识别连点
+        self.decay_acc = 0
+        self.save_acc = 0
+        self.hungry_cd = 0
+        self.last_greeting = ""
+
         self.home = self.resolve_home()
 
         self.go_home()
+
+        # 启动时按时间段打个招呼
+        QTimer.singleShot(900, self.greet)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
@@ -324,10 +706,196 @@ class ShirokoPet(QWidget):
         self.go_home()
         self.say("回到右下角了。")
 
+    # ---------------- 养成数据 ----------------
+    def load_progress(self):
+        st = self.cfg.get("stats")
+        if not isinstance(st, dict):
+            st = {}
+        self.stats = {
+            "hunger": clamp(st.get("hunger", 82)),
+            "mood": clamp(st.get("mood", 76)),
+            "energy": clamp(st.get("energy", 92)),
+        }
+        try:
+            self.affection = clamp(self.cfg.get("affection", 6.0))
+        except Exception:
+            self.affection = 6.0
+
+        c = self.cfg.get("counters")
+        self.counters = c if isinstance(c, dict) else {}
+        for k in ("clicks", "pats", "feeds", "rides"):
+            self.counters[k] = int(self.counters.get(k, 0) or 0)
+
+        first = self.cfg.get("first_seen")
+        if not isinstance(first, (int, float)):
+            first = time.time()
+        self.first_seen = float(first)
+
+        # 关掉程序这段时间也照常衰减，但最多只结算 10 小时，回来不会直接归零
+        last = self.cfg.get("last_ts")
+        if isinstance(last, (int, float)):
+            mins = max(0.0, min(600.0, (time.time() - last) / 60.0))
+            for k, v in DECAY.items():
+                self.stats[k] = clamp(self.stats[k] - v * mins)
+
+    def save_progress(self):
+        self.cfg["stats"] = {k: round(v, 2) for k, v in self.stats.items()}
+        self.cfg["affection"] = round(self.affection, 2)
+        self.cfg["counters"] = dict(self.counters)
+        self.cfg["first_seen"] = self.first_seen
+        self.cfg["last_ts"] = time.time()
+        save_config(self.cfg)
+
+    def level_of(self):
+        for th, name in AFF_LEVELS:
+            if self.affection >= th:
+                return name
+        return "陌生"
+
+    def days_together(self):
+        return max(1, int((time.time() - self.first_seen) // 86400) + 1)
+
+    def add_affection(self, d):
+        before = self.level_of()
+        self.affection = clamp(self.affection + d)
+        after = self.level_of()
+        if after != before and after in LEVEL_LINES:
+            QTimer.singleShot(1400, lambda t=LEVEL_LINES[after]: self.say(t))
+
+    def is_night(self):
+        h = datetime.datetime.now().hour
+        return h >= 23 or h < 6
+
+    def greet(self):
+        h = datetime.datetime.now().hour
+        if 5 <= h < 11:
+            txt = "早上好，老师。今天第一件事是什么？"
+        elif 11 <= h < 14:
+            txt = "中午了。饭吃了吗？"
+        elif 14 <= h < 18:
+            txt = "下午了。这个时间，效率会下降。"
+        elif 18 <= h < 23:
+            txt = "天黑了。今天的任务，完成了吗？"
+        else:
+            txt = random.choice(NIGHT_LINES)
+        self.say(txt)
+
+    # ---------------- 喂食 ----------------
+    def feed(self):
+        if self.stats["hunger"] >= 92:
+            self.say(random.choice(FULL_LINES))
+            return
+        self.wake_up()
+        self.stats["hunger"] = clamp(self.stats["hunger"] + 26)
+        self.stats["mood"] = clamp(self.stats["mood"] + 9)
+        self.counters["feeds"] += 1
+        self.add_affection(1.6)
+        self.happy_ms = 1700
+        self.hop_vel -= 1.6
+        self.spawn_food(4)
+        self.say(random.choice(FEED_LINES))
+        self.save_progress()
+
+    def spawn_food(self, n):
+        cx = self.width() / 2.0
+        for i in range(n):
+            side = -1 if i % 2 == 0 else 1
+            self.particles.append({
+                "kind": "onigiri",
+                "x": cx + side * self.disp_w * random.uniform(0.40, 0.54),
+                "y": self.pad_top + self.disp_h * random.uniform(0.55, 0.78),
+                "vx": side * random.uniform(0.05, 0.35),
+                "vy": random.uniform(-1.5, -1.0),
+                "life": 0,
+                "max": random.randint(1200, 1800),
+                "size": random.randint(26, 33),
+                "hue": (250, 250, 252),
+            })
+
+    # ---------------- 状态面板 ----------------
+    def show_status(self):
+        if self.panel is None:
+            self.panel = StatusPanel(self)
+        if self.panel.isVisible():
+            self.panel.hide()
+            return
+        self.panel.popup_near(self.frameGeometry())
+
+    # ---------------- 骑车冲刺 ----------------
+    def bike_dash(self):
+        if self.dragging or self.walking:
+            return
+        scr = QApplication.primaryScreen().availableGeometry()
+        lo = scr.left() + 2
+        hi = scr.right() - self.width() - 2
+        cur = self.anchor.x()
+        target = lo if (cur - lo) > (hi - cur) else hi
+        if abs(target - cur) < 200:
+            self.say("这里太窄了，骑不起来。")
+            return
+        self.counters["rides"] += 1
+        self.add_affection(1.2)
+        self.stats["energy"] = clamp(self.stats["energy"] - 6)
+        self.start_walk(announce=False, target=target, dash=True)
+        self.say(random.choice(DASH_LINES))
+
+    # ---------------- 猜拳 ----------------
+    def play_rps(self):
+        if self.rps is None:
+            self.rps = RPSPanel(self)
+        self.rps.start(self.frameGeometry())
+
+    def on_rps(self, result):
+        self.wake_up()
+        if result == "win":
+            # 玩家赢 = 她输
+            self.stats["mood"] = clamp(self.stats["mood"] - 2)
+            self.add_affection(1.4)
+            self.tilt_vel += random.choice([-0.8, 0.8])
+            self.say(random.choice(RPS_SHE_LOST))
+        elif result == "lose":
+            self.stats["mood"] = clamp(self.stats["mood"] + 3)
+            self.add_affection(0.8)
+            self.make_happy()
+            self.say(random.choice(RPS_SHE_WON))
+        else:
+            self.add_affection(0.5)
+            self.say(random.choice(RPS_DRAW))
+        self.save_progress()
+
+    # ---------------- 连点 ----------------
+    def register_click(self):
+        now = time.time()
+        self.click_times = [t for t in self.click_times if now - t < 2.0]
+        self.click_times.append(now)
+        self.counters["clicks"] += 1
+        self.add_affection(0.25)
+        self.stats["mood"] = clamp(self.stats["mood"] + 0.4)
+        if len(self.click_times) >= 6:
+            self.click_times = []
+            self.get_angry()
+
+    def get_angry(self):
+        self.stats["mood"] = clamp(self.stats["mood"] - 4)
+        self.tilt_vel += random.choice([-1.3, 1.3])
+        self.squash = -0.16
+        self.squash_vel = 0.0
+        self.say(random.choice(ANGRY_LINES))
+
     # ---------------- 托盘 ----------------
     def build_tray(self):
         self.tray = QSystemTrayIcon(QIcon(self.pix_normal), self)
         self.menu = QMenu()
+        act_status = QAction("看看她的状态", self)
+        act_status.triggered.connect(self.show_status)
+        act_feed = QAction("喂她一个饭团", self)
+        act_feed.triggered.connect(self.feed)
+        act_pat = QAction("摸摸头", self)
+        act_pat.triggered.connect(lambda: self.make_happy(pat=True))
+        act_bike = QAction("带她去骑车", self)
+        act_bike.triggered.connect(self.bike_dash)
+        act_rps = QAction("和她猜拳", self)
+        act_rps.triggered.connect(self.play_rps)
         act_top = QAction("始终置顶", self, checkable=True)
         act_top.setChecked(True)
         act_top.triggered.connect(self.toggle_top)
@@ -346,12 +914,18 @@ class ShirokoPet(QWidget):
         act_hide = QAction("隐藏 / 显示", self)
         act_hide.triggered.connect(self.toggle_visible)
         act_quit = QAction("退出", self)
-        act_quit.triggered.connect(QApplication.quit)
+        act_quit.triggered.connect(self.quit_app)
 
-        self.menu.addAction(act_top)
-        self.menu.addAction(act_walk)
-        self.menu.addAction(act_happy)
+        self.menu.addAction(act_status)
         self.menu.addSeparator()
+        self.menu.addAction(act_feed)
+        self.menu.addAction(act_pat)
+        self.menu.addAction(act_bike)
+        self.menu.addAction(act_rps)
+        self.menu.addAction(act_happy)
+        self.menu.addAction(act_walk)
+        self.menu.addSeparator()
+        self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
         self.menu.addAction(act_go_home)
         self.menu.addAction(act_reset)
@@ -363,6 +937,10 @@ class ShirokoPet(QWidget):
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip("砂狼白子 Q版桌宠")
         self.tray.show()
+
+    def quit_app(self):
+        self.save_progress()
+        QApplication.quit()
 
     def toggle_top(self, checked):
         flags = self.windowFlags()
@@ -396,6 +974,8 @@ class ShirokoPet(QWidget):
         self.idle_ms += dt
         if self.walk_cd > 0:
             self.walk_cd -= dt
+
+        self.tick_progress(dt)
 
         # 每帧重置动作附加量，由行为状态机重新填充
         self.sway_x = 0.0
@@ -450,8 +1030,15 @@ class ShirokoPet(QWidget):
             self.gaze_x += (0 - self.gaze_x) * 0.2
             self.gaze_y += (0 - self.gaze_y) * 0.2
 
-        # 待机睡觉
-        if (self.idle_ms > 60000 and not self.sleeping and not self.demo
+        # 待机睡觉：体力越低越容易睡着，深夜更容易犯困
+        idle_limit = 60000
+        if self.stats["energy"] < 30:
+            idle_limit = 26000
+        elif self.stats["energy"] < 55:
+            idle_limit = 42000
+        if self.is_night():
+            idle_limit = int(idle_limit * 0.55)
+        if (self.idle_ms > idle_limit and not self.sleeping and not self.demo
                 and not self.dragging and not self.walking and not self.action):
             self.sleeping = True
             self.blinking = True
@@ -469,6 +1056,40 @@ class ShirokoPet(QWidget):
                       self.anchor.y() + int(self.offset.y()))
 
         self.update()
+
+    # ---------------- 属性衰减 ----------------
+    def tick_progress(self, dt):
+        self.decay_acc += dt
+        if self.hungry_cd > 0:
+            self.hungry_cd -= dt
+
+        if self.decay_acc >= 1000:
+            mins = self.decay_acc / 60000.0
+            self.decay_acc = 0
+            rate = 1.55 if self.is_night() else 1.0
+            self.stats["hunger"] = clamp(
+                self.stats["hunger"] - DECAY["hunger"] * mins * rate)
+            self.stats["mood"] = clamp(
+                self.stats["mood"] - DECAY["mood"] * mins)
+            if self.sleeping:
+                self.stats["energy"] = clamp(
+                    self.stats["energy"] + 5.0 * mins)
+            else:
+                self.stats["energy"] = clamp(
+                    self.stats["energy"] - DECAY["energy"] * mins * rate)
+
+            # 饿了会自己嘟囔，但别太吵
+            if (self.stats["hunger"] < 22 and self.hungry_cd <= 0
+                    and not self.dragging and not self.demo):
+                self.hungry_cd = 120000
+                if not self.sleeping:
+                    self.say(random.choice(HUNGRY_LINES))
+
+        # 定期存档
+        self.save_acc += dt
+        if self.save_acc >= 30000:
+            self.save_acc = 0
+            self.save_progress()
 
     # ---------------- 行为状态机 ----------------
     def update_behavior(self, dt):
@@ -523,7 +1144,6 @@ class ShirokoPet(QWidget):
             self.next_action_ms -= dt
             if self.next_action_ms <= 0:
                 self.start_idle_action()
-
     def update_pat(self, dt):
         """鼠标停在头顶区域 → 摸头反应。"""
         if self.dragging or self.sleeping:
@@ -561,9 +1181,19 @@ class ShirokoPet(QWidget):
             self.hop_vel = -3.2
 
     def start_idle_action(self):
-        pool = ["sway", "sway", "look", "look", "stretch", "tilt", "hop"]
+        mood = self.stats["mood"]
+        energy = self.stats["energy"]
+        if mood < 25:
+            # 心情低落：只歪头 / 发呆，不主动走动
+            pool = ["tilt", "tilt", "look", "sway"]
+        elif energy < 25:
+            pool = ["stretch", "stretch", "sway", "tilt"]
+        else:
+            pool = ["sway", "sway", "look", "look", "stretch", "tilt", "hop"]
+            if mood > 65:
+                pool.append("hop")
         # 溜达有冷却，且只占很小权重，平时基本待在原地
-        if self.walk_cd <= 0:
+        if self.walk_cd <= 0 and mood >= 35 and energy >= 30:
             pool.append("walk")
         self.play(random.choice(pool))
 
@@ -589,10 +1219,18 @@ class ShirokoPet(QWidget):
         if self.action == "stretch":
             self.blinking = False
         self.action = None
-        self.next_action_ms = random.randint(3500, 8000)
+        # 心情好就活跃一点，心情差就安静一点
+        mood = self.stats["mood"]
+        if mood > 70:
+            lo, hi = 2600, 6000
+        elif mood < 30:
+            lo, hi = 6000, 12000
+        else:
+            lo, hi = 3500, 8000
+        self.next_action_ms = random.randint(lo, hi)
 
     # ---------------- 走路 ----------------
-    def start_walk(self, announce=True, target=None, returning=False):
+    def start_walk(self, announce=True, target=None, returning=False, dash=False):
         if self.dragging:
             return
         scr = QApplication.primaryScreen().availableGeometry()
@@ -621,6 +1259,8 @@ class ShirokoPet(QWidget):
         self.return_pending = False
         self.walk_target = target
         self.walking = True
+        self.dashing = dash
+        self.dash_speed = 8.6 if dash else 2.6
         self.action = None
         self.idle_ms = 0
         if not returning:
@@ -635,9 +1275,14 @@ class ShirokoPet(QWidget):
             self.anchor.setX(self.walk_target)
             self.walking = False
             self.walk_bob = 0.0
-            self.squash = -0.13          # 停下时轻轻一沉
+            was_dash = getattr(self, "dashing", False)
+            self.dashing = False
+            self.dash_speed = 2.6
+            self.squash = -0.26 if was_dash else -0.13
             self.squash_vel = 0.0
             self.next_action_ms = random.randint(3500, 8000)
+            if was_dash:
+                self.say(random.choice(DASH_END_LINES))
             if self.returning:
                 # 已经回到家
                 self.returning = False
@@ -648,10 +1293,18 @@ class ShirokoPet(QWidget):
                 self.return_ms = random.randint(1200, 2400)
             return
         d = 1 if dx > 0 else -1
-        self.anchor.setX(self.anchor.x() + d * 2.6)
-        self.walk_phase += 0.30
-        self.walk_bob = -abs(math.sin(self.walk_phase)) * 4.5
-        self.act_tilt += math.sin(self.walk_phase) * 3.0 * d
+        sp = getattr(self, "dash_speed", 2.6)
+        # 饿了 / 心情差就走得慢一点
+        if self.stats["hunger"] < 25 or self.stats["mood"] < 25:
+            sp *= 0.65
+        self.anchor.setX(self.anchor.x() + d * sp)
+        self.walk_phase += 0.30 if sp < 4 else 0.52
+        amp = 4.5 if sp < 4 else 6.5
+        self.walk_bob = -abs(math.sin(self.walk_phase)) * amp
+        lean = 3.0 if sp < 4 else 7.5
+        self.act_tilt += math.sin(self.walk_phase) * lean * d
+        if sp >= 4:
+            self.act_tilt += d * 5.0          # 骑车时整体前倾
         self.idle_ms = 0
 
     # ---------------- 开心 / 粒子 ----------------
@@ -661,6 +1314,10 @@ class ShirokoPet(QWidget):
         self.hop_vel -= 2.6
         self.spawn_hearts(3)
         self.wake_up()
+        if pat:
+            self.counters["pats"] += 1
+            self.stats["mood"] = clamp(self.stats["mood"] + 2.5)
+            self.add_affection(1.0)
         if pat and random.random() < 0.45:
             self.say(random.choice(PAT_LINES))
 
@@ -703,13 +1360,37 @@ class ShirokoPet(QWidget):
                 a = 255
             a = max(0, min(255, a))
             grow = 0.75 + 0.25 * min(1.0, ratio * 4)
-            r, g, b = q["hue"]
             p.save()
             p.translate(q["x"], q["y"])
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(r, g, b, a))
-            p.drawPath(heart_path(q["size"] * grow))
+            if q.get("kind") == "onigiri":
+                self._draw_onigiri(p, q["size"] * grow, a)
+            else:
+                r, g, b = q["hue"]
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(r, g, b, a))
+                p.drawPath(heart_path(q["size"] * grow))
             p.restore()
+
+    def _draw_onigiri(self, p, size, a):
+        """一个小饭团：白色圆角三角 + 底部一条海苔。"""
+        s = size
+        tri = QPolygonF([
+            QPointF(0, -s * 0.62),
+            QPointF(s * 0.56, s * 0.46),
+            QPointF(-s * 0.56, s * 0.46),
+        ])
+        # 先垫一层很淡的投影，白色三角才不会融进浅色背景
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(120, 132, 152, int(a * 0.30)))
+        p.drawPolygon(QPolygonF([QPointF(pt.x(), pt.y() + s * 0.09) for pt in tri]))
+        p.setPen(QPen(QColor(150, 162, 184, int(a * 0.9)), max(1.2, s * 0.06)))
+        p.setBrush(QColor(252, 250, 246, a))
+        p.drawPolygon(tri)
+        # 海苔只贴在底部中间一小条，太大会变成黑块
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(56, 62, 76, a))
+        p.drawRoundedRect(QRectF(-s * 0.24, s * 0.12, s * 0.48, s * 0.34),
+                          s * 0.05, s * 0.05)
 
     # ---------------- 视线 / 眨眼 / 按键 ----------------
     def wake_up(self):
@@ -789,6 +1470,10 @@ class ShirokoPet(QWidget):
         sx = 1.0 - stretch * 0.5 - self.squash * 0.60
         sy = 1.0 + stretch + self.squash
 
+        # 骑车冲刺时的风线（画在角色后面）
+        if getattr(self, "dashing", False):
+            self.draw_speed_lines(p, cx, base_y)
+
         p.save()
         p.translate(cx + self.gaze_x, base_y + self.gaze_y)
         p.rotate(self.tilt + self.act_tilt + self.gaze_x * 0.35)
@@ -816,6 +1501,26 @@ class ShirokoPet(QWidget):
         # 气泡
         if self.bubble:
             self.draw_bubble(p, self.width() / 2.0, cy - self.disp_h / 2 - 6)
+
+    def draw_speed_lines(self, p, cx, base_y):
+        """冲刺时在身后拖出几条风线。"""
+        d = 1 if self.walk_target > self.anchor.x() else -1
+        back = cx - d * self.disp_w * 0.40
+        p.save()
+        for i in range(7):
+            ph = (self.walk_phase * 0.55 + i * 1.37) % 1.0
+            yy = base_y - self.disp_h * (0.14 + 0.68 * ((i * 0.19) % 1.0))
+            ln = self.disp_w * (0.42 + 0.34 * ph)
+            a = int(190 * (1 - ph) ** 0.7)
+            if a <= 4:
+                continue
+            g = QLinearGradient(back, 0, back - d * ln, 0)
+            g.setColorAt(0.0, QColor(255, 255, 255, a))
+            g.setColorAt(0.45, QColor(168, 205, 245, int(a * 0.85)))
+            g.setColorAt(1.0, QColor(168, 205, 245, 0))
+            p.setPen(QPen(QBrush(g), 3.4, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(back, yy), QPointF(back - d * ln, yy))
+        p.restore()
 
     def draw_blush(self, p, k):
         """在左右脸颊叠一层柔和的粉色，k 为强度 0~1。"""
@@ -941,6 +1646,7 @@ class ShirokoPet(QWidget):
                 self.vel = QPointF(0, 0)
                 if self.moved_dist <= 8:
                     self.hop_vel -= 2.0
+                    self.register_click()
                     self.say()
             self.offset = QPointF(0, 0)
             self.stretch = 0
@@ -957,6 +1663,10 @@ class ShirokoPet(QWidget):
         if self.sleeping:
             self.wake_up()
         super().enterEvent(ev)
+
+    def closeEvent(self, ev):
+        self.save_progress()
+        super().closeEvent(ev)
 
 
 def main():
