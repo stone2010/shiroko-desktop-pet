@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+pet_config.json
+.idea/
+.vscode/
