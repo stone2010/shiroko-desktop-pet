@@ -43,10 +43,14 @@ PAD_H = 40
 
 
 # ---------------------------------------------------------------- 抠图
-def foreground(bgr):
-    """白底泛洪：从四角灌进去的白色算背景，剩下的都是角色。"""
+def foreground(bgr, thresh=240):
+    """白底泛洪：从四角灌进去的白色算背景，剩下的都是角色。
+
+    thresh 是「算背景」的灰度下限。纯白背景 240 就够；如果新表背景偏蓝灰
+    （比如 #E6EDFE 灰度 241），把 thresh 调低一点更保险。
+    """
     g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    near_white = (g >= 240).astype(np.uint8)
+    near_white = (g >= thresh).astype(np.uint8)
     h, w = g.shape
     ff = near_white * 255
     m = np.zeros((h + 2, w + 2), np.uint8)
@@ -118,13 +122,13 @@ def drop_specks(canvas, ratio=0.02, max_dist=10):
 
 
 # ---------------------------------------------------------------- 切表
-def slice_sheet(path, rows):
+def slice_sheet(path, rows, thresh=240):
     """返回 [(name, rgb, fg)]，每项是某一格的原始像素和前景蒙版。"""
     im = cv2.imread(path)
     if im is None:
         raise SystemExit("读不到总表: " + path)
     H, W = im.shape[:2]
-    fg = foreground(im)
+    fg = foreground(im, thresh)
 
     nrows = len(rows)
     bands = [(i * H // nrows, (i + 1) * H // nrows) for i in range(nrows)]
@@ -217,6 +221,8 @@ def main():
     ap.add_argument("--rows", type=int, default=0, help="表里有几行（默认按内置 4 行表）")
     ap.add_argument("--names", default="", help="逗号分隔，按行从左到右；用 | 分行")
     ap.add_argument("--ref", default="", help="用哪个格子当比例尺（默认取最高的一格）")
+    ap.add_argument("--bg-thresh", type=int, default=240,
+                    help="背景灰度下限，纯白背景保持 240")
     ap.add_argument("--append", action="store_true",
                     help="追加到已有 assets/poses，沿用原有画布尺寸和缩放")
     args = ap.parse_args()
@@ -233,7 +239,7 @@ def main():
     else:
         rows = ROWS
 
-    crops = slice_sheet(sheet, rows)
+    crops = slice_sheet(sheet, rows, args.bg_thresh)
     if not crops:
         raise SystemExit("一格都没切出来，检查一下总表")
 
