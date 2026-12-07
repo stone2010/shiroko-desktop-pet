@@ -689,6 +689,9 @@ class ShirokoPet(QWidget):
 
         # ---- 默认位置（可配置，存在 pet_config.json）----
         self.cfg = load_config()
+        # 闲着的时候要不要自己换姿势找事做。默认关掉：平时保持原本的站姿，
+        # 只在交互（点她、喂饭团、摸头、菜单）时才换表情和动作。
+        self.auto_pose = bool(self.cfg.get("auto_pose", False))
 
         # ---- 养成数据（同样存在 pet_config.json）----
         self.load_progress()
@@ -1028,6 +1031,12 @@ class ShirokoPet(QWidget):
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.quit_app)
 
+        # 待机时要不要自己换姿势（默认关：平时保持站姿，只在交互时换）
+        self.act_auto = QAction("闲着时自己找点事做", self)
+        self.act_auto.setCheckable(True)
+        self.act_auto.setChecked(self.auto_pose)
+        self.act_auto.toggled.connect(self.toggle_auto_pose)
+
         # 「让她做点什么」子菜单：把立绘表里的小姿势都放出来
         self.act_menu = QMenu("让她做点什么", self)
         for name, label in POSE_MENU:
@@ -1051,6 +1060,7 @@ class ShirokoPet(QWidget):
         self.menu.addAction(act_happy)
         self.menu.addAction(act_walk)
         self.menu.addMenu(self.act_menu)
+        self.menu.addAction(self.act_auto)
         self.menu.addSeparator()
         self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
@@ -1084,6 +1094,17 @@ class ShirokoPet(QWidget):
         else:
             self.show()
             self.raise_()
+
+    def toggle_auto_pose(self, on):
+        """待机时自己换姿势的开关。关掉就一直是原本的站姿。"""
+        self.auto_pose = bool(on)
+        self.cfg["auto_pose"] = self.auto_pose
+        save_config(self.cfg)
+        if not self.auto_pose and self.action == "pose":
+            # 正在摆的待机姿势立刻收掉
+            self.action = None
+            self.pose_hold = None
+            self.pose_hold_ms = 0
 
     def contextMenuEvent(self, ev):
         self.menu.exec(ev.globalPos())
@@ -1318,7 +1339,8 @@ class ShirokoPet(QWidget):
         mood = self.stats["mood"]
         energy = self.stats["energy"]
         # 先掷一次骰子：自己找点事做（看手机 / 钓鱼 / 打电脑 / 钻纸箱…）
-        if mood > 40 and energy > 30 and random.random() < 0.32:
+        # 默认关掉，只有托盘里手动打开才会在待机时换姿势
+        if self.auto_pose and mood > 40 and energy > 30 and random.random() < 0.32:
             name = random.choice(ANTIC_POSES)
             dur = random.randint(2800, 5200)
             self.hold_pose(name, dur)
