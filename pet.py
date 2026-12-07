@@ -538,13 +538,13 @@ class RPSPanel(QWidget):
         n_mine, n_hers = self.HANDS[mine][0], self.HANDS[hers][0]
         if mine == hers:
             self.result.setText("你出%s，她出%s —— 平局" % (n_mine, n_hers))
-            self.pet.on_rps("draw")
+            self.pet.on_rps("draw", hers)
         elif self.BEATS[mine] == hers:
             self.result.setText("你出%s，她出%s —— 你赢了" % (n_mine, n_hers))
-            self.pet.on_rps("win")
+            self.pet.on_rps("win", hers)
         else:
             self.result.setText("你出%s，她出%s —— 她赢了" % (n_mine, n_hers))
-            self.pet.on_rps("lose")
+            self.pet.on_rps("lose", hers)
         self._round += 1
         self.title.setText("第 %d 局" % self._round)
         self.sub.setText("想再来一局就继续点。")
@@ -581,6 +581,22 @@ class ShirokoPet(QWidget):
             pm = QPixmap(os.path.join(POSE_DIR, name + ".png"))
             if not pm.isNull():
                 self.poses[name] = pm
+        # 用户自己往 assets/poses/ 里丢的新姿势也一起收进来，
+        # 不用改代码就能在托盘菜单里看到
+        self.extra_poses = []
+        try:
+            for fn in sorted(os.listdir(POSE_DIR)):
+                if not fn.lower().endswith(".png"):
+                    continue
+                name = fn[:-4]
+                if name in self.poses or name.startswith("_"):
+                    continue
+                pm = QPixmap(os.path.join(POSE_DIR, fn))
+                if not pm.isNull():
+                    self.poses[name] = pm
+                    self.extra_poses.append(name)
+        except OSError:
+            pass
         if "idle" not in self.poses:
             raise SystemExit("找不到 assets/poses/idle.png（先跑 make_sheet_assets.py）")
         for fallback in ("blink", "happy", "walk", "talk"):
@@ -731,10 +747,18 @@ class ShirokoPet(QWidget):
             return self.pose_hold
         if self.sleeping:
             return self.sleep_pose
+        # 被拎起来：有专门的姿势就用，没有就还是原样
+        if self.dragging and "drag" in self.poses:
+            return "drag"
         if self.happy_ms > 0:
             return "happy"
         if self.walking:
-            return "sleigh" if getattr(self, "dashing", False) else "walk"
+            if getattr(self, "dashing", False):
+                return "sleigh"
+            # 有两帧走路图就交替播，没有就退回单帧
+            if "walk_a" in self.poses and "walk_b" in self.poses:
+                return "walk_a" if int(self.walk_phase) % 2 == 0 else "walk_b"
+            return "walk"
         if self.blinking:
             return "blink"
         return "idle"
@@ -926,8 +950,13 @@ class ShirokoPet(QWidget):
             self.rps = RPSPanel(self)
         self.rps.start(self.frameGeometry())
 
-    def on_rps(self, result):
+    def on_rps(self, result, hers=None):
         self.wake_up()
+        # 她出的手：有对应立绘就摆出来
+        if hers is not None:
+            hand_pose = ("rps_rock", "rps_scissors", "rps_paper")[hers]
+            if hand_pose in self.poses:
+                self.hold_pose(hand_pose, 2600)
         if result == "win":
             # 玩家赢 = 她输
             self.stats["mood"] = clamp(self.stats["mood"] - 2)
@@ -1005,6 +1034,11 @@ class ShirokoPet(QWidget):
             if name not in self.poses:
                 continue
             a = QAction(label, self)
+            a.triggered.connect(lambda _=False, n=name: self.act_out(n))
+            self.act_menu.addAction(a)
+        # 额外丢进来的姿势：菜单里用文件名当标题，点了就摆出来
+        for name in getattr(self, "extra_poses", []):
+            a = QAction(name, self)
             a.triggered.connect(lambda _=False, n=name: self.act_out(n))
             self.act_menu.addAction(a)
 
@@ -1431,7 +1465,8 @@ class ShirokoPet(QWidget):
             self.counters["pats"] += 1
             self.stats["mood"] = clamp(self.stats["mood"] + 2.5)
             self.add_affection(1.0)
-            self.hold_pose("shy", 1500)     # 被摸头会有点不好意思
+            # 有专门的摸头立绘就用它，没有就用害羞
+            self.hold_pose("pat" if "pat" in self.poses else "shy", 1500)
         if pat and random.random() < 0.45:
             self.say(random.choice(PAT_LINES))
 

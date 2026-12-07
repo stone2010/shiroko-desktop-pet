@@ -1,10 +1,22 @@
 # -*- coding: utf-8 -*-
-"""把 Gemini 生成的立绘总表切成单张透明 PNG。
+"""把立绘总表切成单张透明 PNG。
 
-总表是 4 行，每行 7-8 个，间距不均匀，所以按「每一行里的空白列」自动切，
-不写死坐标。切完统一按站姿那格的高度归一化，并统一以「脚底中点」对齐，
-这样换成坐姿 / 趴姿时人物不会突然变大变小、也不会悬空。
+默认处理最初那张 4 行总表（29 个姿势）。加上 --append 可以把新生成的
+小表追加进已有的 assets/poses/，并且沿用原来的画布尺寸和缩放比例，
+新姿势不会跟老姿势大小不一致。
+
+用法：
+    # 初次（或不带参数）
+    python make_sheet_assets.py
+
+    # 追加一张 3 格的新表，第一格当比例尺
+    python make_sheet_assets.py --sheet new.png --rows 1 \
+        --names _ref,rps_rock,rps_paper --append --ref _ref
+
+    # 只切出来看看，不写进 assets
+    python make_sheet_assets.py --sheet new.png --rows 1 --names a,b,c --out .tmp/preview
 """
+import argparse
 import json
 import os
 import sys
@@ -12,8 +24,9 @@ import sys
 import cv2
 import numpy as np
 
-SHEET = sys.argv[1] if len(sys.argv) > 1 else r"D:\Downloads\Gemini_Generated_Image_lt5868lt5868lt58.jpg"
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "poses")
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SHEET = r"D:\Downloads\Gemini_Generated_Image_lt5868lt5868lt58.jpg"
+DEFAULT_OUT = os.path.join(HERE, "assets", "poses")
 
 # 行号 -> 从左到右的名字
 ROWS = [
@@ -25,9 +38,13 @@ ROWS = [
 
 # 归一化：站姿那格的高度缩放到这个像素高度
 TARGET_H = 240
+# 画布比站姿高出来的部分（给举牌子、戴帽子这类高姿势留余量）
+PAD_H = 40
 
 
+# ---------------------------------------------------------------- 抠图
 def foreground(bgr):
+    """白底泛洪：从四角灌进去的白色算背景，剩下的都是角色。"""
     g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     near_white = (g >= 240).astype(np.uint8)
     h, w = g.shape
@@ -38,7 +55,6 @@ def foreground(bgr):
             cv2.floodFill(ff, m, seed, 128)
     outside = (ff == 128)
     fg = (~outside).astype(np.uint8)
-    # 去掉零星噪点
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     return fg
 
@@ -63,7 +79,6 @@ def split_row(fg_band, n, min_sep=95):
         cells.append([start, len(colp)])
 
     while len(cells) < n:
-        # 找最宽的一格，在它中间最深的谷处切开
         widest = max(range(len(cells)), key=lambda i: cells[i][1] - cells[i][0])
         a, b = cells[widest]
         if b - a < 2 * min_sep:
@@ -102,15 +117,17 @@ def drop_specks(canvas, ratio=0.02, max_dist=10):
     return out
 
 
-def main():
-    im = cv2.imread(SHEET)
+# ---------------------------------------------------------------- 切表
+def slice_sheet(path, rows):
+    """返回 [(name, rgb, fg)]，每项是某一格的原始像素和前景蒙版。"""
+    im = cv2.imread(path)
     if im is None:
-        raise SystemExit("读不到总表: " + SHEET)
+        raise SystemExit("读不到总表: " + path)
     H, W = im.shape[:2]
     fg = foreground(im)
 
-    # 行是挨着的（没有整行空白），直接按 4 等分切
-    bands = [(i * H // 4, (i + 1) * H // 4) for i in range(4)]
+    nrows = len(rows)
+    bands = [(i * H // nrows, (i + 1) * H // nrows) for i in range(nrows)]
     print("行边界", bands)
 
     # 先做一次连通域，把「属于这一格」的部件按质心归到格子里，
@@ -125,7 +142,7 @@ def main():
 
     crops = []
     for ri, (y0, y1) in enumerate(bands):
-        names = ROWS[ri]
+        names = rows[ri]
         inset = 8
         cells = split_row(fg[y0 + inset:y1 - inset], len(names))
         print("  第%d行 %d 个" % (ri + 1, len(cells)), cells)
@@ -133,8 +150,6 @@ def main():
             mine = [c for c in comps if x0 <= c[0] < x1 and y0 - 10 <= c[1] < y1 + 10]
             if not mine:
                 continue
-            # 只留贴着主体的部件（Zzz、怒气符号、手里的道具），
-            # 旁边那张图漏进来的鱼漂、发梢一律扔掉
             main = max(mine, key=lambda c: (c[4] - c[2]) * (c[5] - c[3]))
             main_area = (main[4] - main[2]) * (main[5] - main[3])
             kept = []
@@ -144,7 +159,6 @@ def main():
                 dist = (dx * dx + dy * dy) ** 0.5
                 area = (c[4] - c[2]) * (c[5] - c[3])
                 near_edge = c[0] < x0 + 18 or c[0] > x1 - 18
-                # 小碎块 + 离主体远 / 贴着格子边缘 = 隔壁图漏过来的，扔掉
                 if area < main_area * 0.03 and (dist > 12 or near_edge):
                     continue
                 kept.append(c)
@@ -154,51 +168,119 @@ def main():
             bx1 = max(c[4] for c in mine)
             by1 = max(c[5] for c in mine)
             name = names[ci] if ci < len(names) else "extra_%d_%d" % (ri, ci)
-            crops.append((name, bx0, by0, bx1, by1))
+            crops.append((name, im[by0:by1, bx0:bx1], fg[by0:by1, bx0:bx1]))
+    return crops
 
-    # 归一化系数：用站姿 idle 的高度
-    ref = [c for c in crops if c[0] == "idle"][0]
-    k = TARGET_H / float(ref[4] - ref[2])
-    print("缩放系数 %.3f (站姿高 %dpx)" % (k, ref[4] - ref[2]))
 
-    os.makedirs(OUT, exist_ok=True)
-    scaled = []
-    for name, bx0, by0, bx1, by1 in crops:
-        rgb = im[by0:by1, bx0:bx1]
-        a = fg[by0:by1, bx0:bx1] * 255
-        a = cv2.erode(a, np.ones((2, 2), np.uint8))
-        a = cv2.GaussianBlur(a, (0, 0), 0.6)
-        rgba = np.dstack([rgb, a])
-        nw, nh = int(round(rgba.shape[1] * k)), int(round(rgba.shape[0] * k))
-        sp = cv2.resize(rgba, (nw, nh),
-                        interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-        scaled.append((name, sp))
+def build(name, rgb, mask, k, cw, ch, out_dir):
+    """把一格缩放、贴到公共画布上（脚底对齐），写 PNG。返回 meta 条目。"""
+    a = mask * 255
+    a = cv2.erode(a, np.ones((2, 2), np.uint8))
+    a = cv2.GaussianBlur(a, (0, 0), 0.6)
+    rgba = np.dstack([rgb, a])
+    nw, nh = int(round(rgba.shape[1] * k)), int(round(rgba.shape[0] * k))
+    # 太宽/太高的话单独再缩一次，别把画布撑破
+    fit = min(1.0, (cw - 4) / float(nw), (ch - 2) / float(nh))
+    if fit < 1.0:
+        nw, nh = int(nw * fit), int(nh * fit)
+        print("    ! %s 超出画布，额外缩到 %.2f" % (name, fit))
+    sp = cv2.resize(rgba, (nw, nh),
+                    interpolation=cv2.INTER_AREA if fit * k < 1 else cv2.INTER_CUBIC)
+    canvas = np.zeros((ch, cw, 4), np.uint8)
+    ox = (cw - nw) // 2
+    oy = ch - nh                                   # 脚底对齐
+    canvas[oy:oy + nh, ox:ox + nw] = sp
+    canvas = drop_specks(canvas)
+    cv2.imwrite(os.path.join(out_dir, name + ".png"), canvas)
+    return {"top": int(oy), "h": int(ch), "w": int(cw)}
 
-    # 所有立绘共用一个画布：宽度取最宽那张 + 一点余量，高度固定，
-    # 这样切换姿势时人物不会左右跳
-    cw = max(sp.shape[1] for _, sp in scaled) + 16
-    ch = TARGET_H + 40
-    made = []
-    for name, sp in scaled:
-        nh, nw = sp.shape[:2]
-        canvas = np.zeros((ch, cw, 4), np.uint8)
-        ox = (cw - nw) // 2
-        oy = ch - nh                                   # 脚底对齐
-        canvas[oy:oy + nh, ox:ox + nw] = sp
-        canvas = drop_specks(canvas)
-        p = os.path.join(OUT, name + ".png")
-        cv2.imwrite(p, canvas)
-        made.append((name, canvas.shape, int(oy)))
 
-    # 每张图内容的上沿（画布坐标），用来把气泡贴在头顶而不是画布顶端
-    meta = {n: {"top": top, "h": sh[0], "w": sh[1]} for n, sh, top in made}
-    with open(os.path.join(OUT, "meta.json"), "w", encoding="utf-8") as f:
+def load_meta(out_dir):
+    p = os.path.join(out_dir, "meta.json")
+    if not os.path.exists(p):
+        return {}
+    with open(p, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_meta(out_dir, meta):
+    with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
 
-    print("输出 %d 张 -> %s" % (len(made), OUT))
-    for n, sh, top in made:
-        print("   %-14s %s  top=%d" % (n, sh, top))
+
+# ---------------------------------------------------------------- 主流程
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("sheet", nargs="?", default=None, help="总表路径")
+    ap.add_argument("--sheet", dest="sheet_kw", default=None)
+    ap.add_argument("--out", default=None, help="输出目录")
+    ap.add_argument("--rows", type=int, default=0, help="表里有几行（默认按内置 4 行表）")
+    ap.add_argument("--names", default="", help="逗号分隔，按行从左到右；用 | 分行")
+    ap.add_argument("--ref", default="", help="用哪个格子当比例尺（默认取最高的一格）")
+    ap.add_argument("--append", action="store_true",
+                    help="追加到已有 assets/poses，沿用原有画布尺寸和缩放")
+    args = ap.parse_args()
+
+    sheet = args.sheet_kw or args.sheet or DEFAULT_SHEET
+    out_dir = args.out or DEFAULT_OUT
+    os.makedirs(out_dir, exist_ok=True)
+
+    if args.names:
+        rows = [r.split(",") for r in args.names.split("|")]
+        if args.rows and args.rows != len(rows):
+            print("注意：--rows=%d 与 --names 分成 %d 行不一致，按 names 走"
+                  % (args.rows, len(rows)))
+    else:
+        rows = ROWS
+
+    crops = slice_sheet(sheet, rows)
+    if not crops:
+        raise SystemExit("一格都没切出来，检查一下总表")
+
+    # ---- 缩放系数 k ----
+    old_meta = load_meta(out_dir) if args.append else {}
+    if old_meta:
+        any_old = next(iter(old_meta.values()))
+        cw, ch = int(any_old["w"]), int(any_old["h"])
+        print("沿用已有画布 %dx%d" % (cw, ch))
+    else:
+        cw = ch = None
+
+    if args.ref:
+        cand = [c for c in crops if c[0] == args.ref]
+        if not cand:
+            raise SystemExit("找不到 --ref %s" % args.ref)
+        ref = cand[0]
+    elif any(c[0] == "idle" for c in crops):
+        # 老规矩：站姿当比例尺，保证和最初那批姿势同一个大小
+        ref = [c for c in crops if c[0] == "idle"][0]
+        print("比例尺用站姿 idle")
+    else:
+        ref = max(crops, key=lambda c: c[2].shape[0])
+        print("比例尺用最高的一格: %s（新表里最好放一个站姿当 --ref）" % ref[0])
+    k = TARGET_H / float(ref[2].shape[0])
+    print("缩放系数 %.3f (%s 高 %dpx)" % (k, ref[0], ref[2].shape[0]))
+
+    if cw is None:
+        # 首次：画布宽度取最宽那张 + 一点余量
+        wmax = max(int(round(c[1].shape[1] * k)) for c in crops)
+        cw, ch = wmax + 16, TARGET_H + PAD_H
+        print("新画布 %dx%d" % (cw, ch))
+
+    meta = dict(old_meta)
+    made = []
+    for name, rgb, mask in crops:
+        if name.startswith("_") or name == "extra":
+            print("  跳过比例尺格子 %s" % name)
+            continue
+        meta[name] = build(name, rgb, mask, k, cw, ch, out_dir)
+        made.append(name)
+
+    save_meta(out_dir, meta)
+    print("输出 %d 张 -> %s（共 %d 个姿势）" % (len(made), out_dir, len(meta)))
+    for n in made:
+        print("   %-14s top=%d" % (n, meta[n]["top"]))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
