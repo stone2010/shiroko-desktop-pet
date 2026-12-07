@@ -188,6 +188,9 @@ python make_sheet_assets.py --sheet new.png --rows 1 \
 | `pat` | 被摸头的时候（没有就用 `shy`） |
 | `rps_rock` / `rps_scissors` / `rps_paper` | 猜拳时把她出的手摆出来 |
 
+> 要生成新姿势，用 [`docs/追加姿势提示词.md`](docs/追加姿势提示词.md) 里现成的提示词，
+> 里面已经写好了格子版式、纯白背景、比例尺这些脚本依赖的硬性要求。
+
 
 > 更早的版本用的是单张插画抠图（`make_assets.py` / `make_eyes.py` / `fix_edge.py`），
 > 那条路线的问题是原图左侧被画布切断、闭眼帧容易露出虹膜，所以整套换成了立绘表。
