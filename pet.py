@@ -39,6 +39,43 @@ else:
     BASE = os.path.dirname(os.path.abspath(__file__))
     ASSETS = os.path.join(BASE, "assets")
 CONFIG_PATH = os.path.join(BASE, "pet_config.json")
+POSE_DIR = os.path.join(ASSETS, "poses")
+
+# ---- 立绘表（assets/poses/*.png，由 make_sheet_assets.py 从总表切出来）----
+# 每个姿势都是一张透明 PNG，共用同一块画布、脚底对齐，切换时不会跳位
+POSE_NAMES = [
+    # 基础状态
+    "idle", "blink", "happy", "walk", "talk",
+    # 情绪
+    "sad", "angry", "cry", "shy", "surprised",
+    # 小动作
+    "eat", "drink", "pc", "gift", "box", "phone", "fish", "xmas", "desk", "sleigh",
+    # 睡姿（每次睡着随机挑一个）
+    "sleep_pillow", "sleep_desk", "sleep_sit", "sleep_hug",
+    "sleep_tear", "sleep_floor", "sleep_bag", "sleep_clock", "sleep_ground",
+]
+SLEEP_POSES = [n for n in POSE_NAMES if n.startswith("sleep_")]
+# 自带 Zzz 的睡姿，不再额外画飘字
+SLEEP_HAS_ZZZ = {"sleep_pillow", "sleep_sit"}
+# 待机时会自己玩一会儿的姿势
+ANTIC_POSES = ["phone", "fish", "pc", "box", "gift", "xmas", "drink", "desk"]
+# 托盘「让她做点什么」子菜单
+POSE_MENU = [
+    ("pc", "打会儿电脑"),
+    ("phone", "刷会儿手机"),
+    ("fish", "去钓鱼"),
+    ("gift", "抱礼物"),
+    ("box", "钻进纸箱"),
+    ("xmas", "举 Merry Xmas 牌子"),
+    ("drink", "喝点东西"),
+    ("desk", "趴桌子上"),
+    ("sleigh", "坐雪橇"),
+    ("shy", "害羞"),
+    ("surprised", "吓一跳"),
+    ("sad", "不高兴"),
+    ("angry", "生气"),
+    ("cry", "哭给你看"),
+]
 
 # 演示模式：python pet.py --demo  会依次播放所有动作，方便预览
 DEMO = "--demo" in sys.argv
@@ -539,27 +576,36 @@ class ShirokoPet(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setWindowTitle("砂狼白子 Q版桌宠")
 
-        self.pix_normal = QPixmap(os.path.join(ASSETS, "shiroko_sticker.png"))
-        self.pix_blink = QPixmap(os.path.join(ASSETS, "shiroko_sticker_blink.png"))
-        self.pix_sleepy = QPixmap(os.path.join(ASSETS, "shiroko_sticker_sleepy.png"))
-        self.pix_happy = QPixmap(os.path.join(ASSETS, "shiroko_sticker_happy.png"))
-        if self.pix_normal.isNull():
-            raise SystemExit("找不到 assets/shiroko_sticker.png")
-        if self.pix_blink.isNull():
-            self.pix_blink = self.pix_normal
-        if self.pix_sleepy.isNull():
-            self.pix_sleepy = self.pix_blink
-        if self.pix_happy.isNull():
-            self.pix_happy = self.pix_blink
+        self.poses = {}
+        for name in POSE_NAMES:
+            pm = QPixmap(os.path.join(POSE_DIR, name + ".png"))
+            if not pm.isNull():
+                self.poses[name] = pm
+        if "idle" not in self.poses:
+            raise SystemExit("找不到 assets/poses/idle.png（先跑 make_sheet_assets.py）")
+        for fallback in ("blink", "happy", "walk", "talk"):
+            self.poses.setdefault(fallback, self.poses["idle"])
 
-        self.scale = 0.30
-        self.disp_w = int(self.pix_normal.width() * self.scale)
-        self.disp_h = int(self.pix_normal.height() * self.scale)
+        # 立绘是 240px 高的角色，缩到和原来差不多大
+        self.scale = 0.95
+        ref = self.poses["idle"]
+        self.disp_w = int(ref.width() * self.scale)
+        self.disp_h = int(ref.height() * self.scale)
+
+        # 每张立绘内容的上沿（画布坐标），气泡要贴在头顶而不是画布顶端
+        self.pose_top = {}
+        try:
+            with open(os.path.join(POSE_DIR, "meta.json"), "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            for k, v in meta.items():
+                self.pose_top[k] = float(v.get("top", 40)) / max(1.0, float(v.get("h", 280)))
+        except Exception:
+            pass
 
         # 额外空间：上方留给气泡，左右留给倾斜，下方只留一点点（让她贴近任务栏）
-        self.pad_x = 40
-        self.pad_top = 96
-        self.pad_bottom = 8
+        self.pad_x = 6
+        self.pad_top = 46
+        self.pad_bottom = 6
         self.resize(self.disp_w + self.pad_x * 2,
                     self.disp_h + self.pad_top + self.pad_bottom)
 
@@ -569,6 +615,10 @@ class ShirokoPet(QWidget):
         self.idle_ms = 0
         self.happy_ms = 0
         self.pat_ms = 0
+        # 立绘：一次性姿势（吃掉/生气/哭…）盖在基础状态上，倒计时结束自动回位
+        self.pose_hold = None
+        self.pose_hold_ms = 0
+        self.sleep_pose = "sleep_sit"
 
         # ---- 物理 ----
         self.offset = QPointF(0, 0)     # 相对锚点的偏移（拖拽/惯性）
@@ -658,6 +708,36 @@ class ShirokoPet(QWidget):
         self.key_timer.start(70)
 
         self.build_tray()
+
+    # ---------------- 立绘 ----------------
+    def hold_pose(self, name, ms):
+        """临时换成某个姿势，ms 毫秒后自动回到基础状态。"""
+        if name in self.poses:
+            self.pose_hold = name
+            self.pose_hold_ms = ms
+
+    def act_out(self, name, ms=3600):
+        """菜单里点某个姿势：做一下，然后回位。"""
+        self.wake_up()
+        self.action = "pose"
+        self.action_t = 0
+        self.action_dur = ms
+        self.action_sign = 1
+        self.hold_pose(name, ms)
+        self.idle_ms = 0
+
+    def current_pose(self):
+        if self.pose_hold and self.pose_hold_ms > 0:
+            return self.pose_hold
+        if self.sleeping:
+            return self.sleep_pose
+        if self.happy_ms > 0:
+            return "happy"
+        if self.walking:
+            return "sleigh" if getattr(self, "dashing", False) else "walk"
+        if self.blinking:
+            return "blink"
+        return "idle"
 
     # ---------------- 定位 ----------------
     def default_home(self):
@@ -792,6 +872,7 @@ class ShirokoPet(QWidget):
         self.add_affection(1.6)
         self.happy_ms = 1700
         self.hop_vel -= 1.6
+        self.hold_pose("eat", 2400)
         self.spawn_food(4)
         self.say(random.choice(FEED_LINES))
         self.save_progress()
@@ -852,6 +933,7 @@ class ShirokoPet(QWidget):
             self.stats["mood"] = clamp(self.stats["mood"] - 2)
             self.add_affection(1.4)
             self.tilt_vel += random.choice([-0.8, 0.8])
+            self.hold_pose("sad", 2000)
             self.say(random.choice(RPS_SHE_LOST))
         elif result == "lose":
             self.stats["mood"] = clamp(self.stats["mood"] + 3)
@@ -880,11 +962,12 @@ class ShirokoPet(QWidget):
         self.tilt_vel += random.choice([-1.3, 1.3])
         self.squash = -0.16
         self.squash_vel = 0.0
+        self.hold_pose("angry", 2600)
         self.say(random.choice(ANGRY_LINES))
 
     # ---------------- 托盘 ----------------
     def build_tray(self):
-        self.tray = QSystemTrayIcon(QIcon(self.pix_normal), self)
+        self.tray = QSystemTrayIcon(QIcon(self.poses['idle']), self)
         self.menu = QMenu()
         act_status = QAction("看看她的状态", self)
         act_status.triggered.connect(self.show_status)
@@ -916,6 +999,15 @@ class ShirokoPet(QWidget):
         act_quit = QAction("退出", self)
         act_quit.triggered.connect(self.quit_app)
 
+        # 「让她做点什么」子菜单：把立绘表里的小姿势都放出来
+        self.act_menu = QMenu("让她做点什么", self)
+        for name, label in POSE_MENU:
+            if name not in self.poses:
+                continue
+            a = QAction(label, self)
+            a.triggered.connect(lambda _=False, n=name: self.act_out(n))
+            self.act_menu.addAction(a)
+
         self.menu.addAction(act_status)
         self.menu.addSeparator()
         self.menu.addAction(act_feed)
@@ -924,6 +1016,7 @@ class ShirokoPet(QWidget):
         self.menu.addAction(act_rps)
         self.menu.addAction(act_happy)
         self.menu.addAction(act_walk)
+        self.menu.addMenu(self.act_menu)
         self.menu.addSeparator()
         self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
@@ -974,6 +1067,10 @@ class ShirokoPet(QWidget):
         self.idle_ms += dt
         if self.walk_cd > 0:
             self.walk_cd -= dt
+        if self.pose_hold_ms > 0:
+            self.pose_hold_ms -= dt
+            if self.pose_hold_ms <= 0:
+                self.pose_hold = None
 
         self.tick_progress(dt)
 
@@ -1042,6 +1139,9 @@ class ShirokoPet(QWidget):
                 and not self.dragging and not self.walking and not self.action):
             self.sleeping = True
             self.blinking = True
+            self.sleep_pose = random.choice(SLEEP_POSES)
+            self.pose_hold = None
+            self.pose_hold_ms = 0
 
         # 粒子
         self.update_particles(dt)
@@ -1183,6 +1283,16 @@ class ShirokoPet(QWidget):
     def start_idle_action(self):
         mood = self.stats["mood"]
         energy = self.stats["energy"]
+        # 先掷一次骰子：自己找点事做（看手机 / 钓鱼 / 打电脑 / 钻纸箱…）
+        if mood > 40 and energy > 30 and random.random() < 0.32:
+            name = random.choice(ANTIC_POSES)
+            dur = random.randint(2800, 5200)
+            self.hold_pose(name, dur)
+            self.action = "pose"
+            self.action_t = 0
+            self.action_dur = dur
+            self.action_sign = 1
+            return
         if mood < 25:
             # 心情低落：只歪头 / 发呆，不主动走动
             pool = ["tilt", "tilt", "look", "sway"]
@@ -1218,6 +1328,9 @@ class ShirokoPet(QWidget):
     def end_action(self):
         if self.action == "stretch":
             self.blinking = False
+        if self.action == "pose":
+            self.pose_hold = None
+            self.pose_hold_ms = 0
         self.action = None
         # 心情好就活跃一点，心情差就安静一点
         mood = self.stats["mood"]
@@ -1318,6 +1431,7 @@ class ShirokoPet(QWidget):
             self.counters["pats"] += 1
             self.stats["mood"] = clamp(self.stats["mood"] + 2.5)
             self.add_affection(1.0)
+            self.hold_pose("shy", 1500)     # 被摸头会有点不好意思
         if pat and random.random() < 0.45:
             self.say(random.choice(PAT_LINES))
 
@@ -1446,14 +1560,8 @@ class ShirokoPet(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
-        if self.sleeping:
-            pix = self.pix_sleepy
-        elif self.happy_ms > 0:
-            pix = self.pix_happy
-        elif self.blinking:
-            pix = self.pix_blink
-        else:
-            pix = self.pix_normal
+        pose_name = self.current_pose()
+        pix = self.poses.get(pose_name, self.poses["idle"])
 
         breath = math.sin(self.phase) * 2.0
         if self.sleeping:
@@ -1481,26 +1589,23 @@ class ShirokoPet(QWidget):
         p.translate(-self.disp_w / 2.0, -self.disp_h)
         p.drawPixmap(0, 0, self.disp_w, self.disp_h, pix)
 
-        # 开心 / 被摸头时在脸颊上加一层腮红，让表情更有层次
-        blush = 0.0
-        if self.happy_ms > 0:
-            blush = min(1.0, self.happy_ms / 400.0)
-        if blush > 0:
-            self.draw_blush(p, blush)
+        # 新立绘自带腮红，不再叠程序化的那一层
         p.restore()
 
         cy = base_y - self.disp_h / 2.0     # 形象中心，给 Zzz / 气泡定位用
 
-        # 睡觉 Zzz
-        if self.sleeping:
+        # 睡觉 Zzz（自带 Zzz 的姿势就不重复画了）
+        if self.sleeping and pose_name not in SLEEP_HAS_ZZZ:
             self.draw_zzz(p, cx, cy)
 
         # 飘心
         self.draw_particles(p)
 
-        # 气泡
+        # 气泡：贴在当前姿势的头顶
         if self.bubble:
-            self.draw_bubble(p, self.width() / 2.0, cy - self.disp_h / 2 - 6)
+            top_frac = self.pose_top.get(pose_name, 0.15)
+            head_y = base_y - self.disp_h * (1.0 - top_frac)
+            self.draw_bubble(p, self.width() / 2.0, head_y - 6)
 
     def draw_speed_lines(self, p, cx, base_y):
         """冲刺时在身后拖出几条风线。"""
@@ -1647,6 +1752,7 @@ class ShirokoPet(QWidget):
                 if self.moved_dist <= 8:
                     self.hop_vel -= 2.0
                     self.register_click()
+                    self.hold_pose("talk", 1800)
                     self.say()
             self.offset = QPointF(0, 0)
             self.stretch = 0
@@ -1656,6 +1762,7 @@ class ShirokoPet(QWidget):
         self.wake_up()
         self.hop_vel -= 3.0
         self.make_happy()
+        self.hold_pose("surprised", 900)
         self.say("诶？要抱抱吗……")
         ev.accept()
 
