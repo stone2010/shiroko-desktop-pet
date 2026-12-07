@@ -77,6 +77,69 @@ POSE_MENU = [
     ("cry", "哭给你看"),
 ]
 
+# 第二套形态的菜单（表情版是半身特写，没有道具，标题按实际表情写）
+POSE_MENU_EXPR = [
+    ("think", "认真想事情"),
+    ("serious", "板起脸"),
+    ("laugh", "大笑"),
+    ("happy2", "超开心"),
+    ("smug", "得意"),
+    ("tsundere", "傲娇一下"),
+    ("excited", "兴奋起来"),
+    ("nervous", "紧张"),
+    ("scared", "吓一跳"),
+    ("speechless", "无语"),
+    ("tired", "趴一会儿"),
+    ("doze", "打个盹"),
+    ("hide", "躲起来"),
+    ("peek_out", "探头看你"),
+]
+
+# ---- 形态（皮肤）----
+# map 把「逻辑姿势名」映射到这套图里的文件名；没有 map 的形态直接用同名文件。
+# 逻辑名是游戏逻辑里用的：idle / blink / happy / talk / walk / sleigh / eat / angry / sad / cry / shy / surprised
+SKINS = {
+    "classic": {
+        "label": "圣诞道具版",
+        "dir": "poses",
+        "sleep": SLEEP_POSES,
+        "sleep_zzz": SLEEP_HAS_ZZZ,
+        "menu": POSE_MENU,
+        "antic": ANTIC_POSES,
+        "map": {},
+        "roam_pose": "walk",
+        "pad_top": 46,
+        "intro": "换回原来那套啦。",
+    },
+    "expr": {
+        "label": "表情版",
+        "dir": "poses_expr",
+        "sleep": ["sleep", "sleep2", "doze"],
+        "sleep_zzz": {"sleep"},
+        "menu": POSE_MENU_EXPR,
+        "antic": ["think", "serious", "laugh", "hide", "peek_out", "tired", "doze"],
+        "map": {
+            "idle": "idle",          # 默认
+            "blink": "idle",         # 这套图里没有单独闭眼帧
+            "happy": "happy",        # 开心
+            "talk": "mumble",        # 嘟囔
+            "walk": "idle",          # 半身像没有走路帧，走动时保持默认
+            "sleigh": "excited",     # 冲刺 -> 兴奋
+            "eat": "happy2",         # 吃东西 -> 超开心
+            "angry": "angry",
+            "sad": "tired",          # 不高兴 -> 疲惫
+            "cry": "scared",         # 哭 -> 惊吓（眼里有泪）
+            "shy": "shy",
+            "surprised": "surprised",
+        },
+        "roam_pose": None,           # 走动时不换姿势
+        "pad_top": 64,               # 半身像贴顶，气泡多留点空间
+        "intro": "换成表情版了，看得清脸吧。",
+    },
+}
+SKIN_ORDER = ["classic", "expr"]
+
+
 # 演示模式：python pet.py --demo  会依次播放所有动作，方便预览
 DEMO = "--demo" in sys.argv
 
@@ -576,52 +639,27 @@ class ShirokoPet(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setWindowTitle("砂狼白子 Q版桌宠")
 
-        self.poses = {}
-        for name in POSE_NAMES:
-            pm = QPixmap(os.path.join(POSE_DIR, name + ".png"))
-            if not pm.isNull():
-                self.poses[name] = pm
-        # 用户自己往 assets/poses/ 里丢的新姿势也一起收进来，
-        # 不用改代码就能在托盘菜单里看到
-        self.extra_poses = []
+        # 形态：classic（圣诞道具版）/ expr（表情版）
+        self.skin_key = "classic"
         try:
-            for fn in sorted(os.listdir(POSE_DIR)):
-                if not fn.lower().endswith(".png"):
-                    continue
-                name = fn[:-4]
-                if name in self.poses or name.startswith("_"):
-                    continue
-                pm = QPixmap(os.path.join(POSE_DIR, fn))
-                if not pm.isNull():
-                    self.poses[name] = pm
-                    self.extra_poses.append(name)
-        except OSError:
+            self.skin_key = load_config().get("skin", "classic")
+        except Exception:
             pass
-        if "idle" not in self.poses:
-            raise SystemExit("找不到 assets/poses/idle.png（先跑 make_sheet_assets.py）")
-        for fallback in ("blink", "happy", "walk", "talk"):
-            self.poses.setdefault(fallback, self.poses["idle"])
+        if self.skin_key not in SKINS:
+            self.skin_key = "classic"
+        self.skin = SKINS[self.skin_key]
 
         # 立绘是 240px 高的角色，缩到和原来差不多大
         self.scale = 0.95
-        ref = self.poses["idle"]
-        self.disp_w = int(ref.width() * self.scale)
-        self.disp_h = int(ref.height() * self.scale)
-
-        # 每张立绘内容的上沿（画布坐标），气泡要贴在头顶而不是画布顶端
-        self.pose_top = {}
-        try:
-            with open(os.path.join(POSE_DIR, "meta.json"), "r", encoding="utf-8") as f:
-                meta = json.load(f)
-            for k, v in meta.items():
-                self.pose_top[k] = float(v.get("top", 40)) / max(1.0, float(v.get("h", 280)))
-        except Exception:
-            pass
-
-        # 额外空间：上方留给气泡，左右留给倾斜，下方只留一点点（让她贴近任务栏）
         self.pad_x = 6
         self.pad_top = 46
         self.pad_bottom = 6
+        self.poses = {}
+        self.pose_top = {}
+        self.extra_poses = []
+        self.load_skin(self.skin_key)
+
+        # 额外空间：上方留给气泡，左右留给倾斜，下方只留一点点（让她贴近任务栏）
         self.resize(self.disp_w + self.pad_x * 2,
                     self.disp_h + self.pad_top + self.pad_bottom)
 
@@ -634,7 +672,7 @@ class ShirokoPet(QWidget):
         # 立绘：一次性姿势（吃掉/生气/哭…）盖在基础状态上，倒计时结束自动回位
         self.pose_hold = None
         self.pose_hold_ms = 0
-        self.sleep_pose = "sleep_sit"
+        self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
 
         # ---- 物理 ----
         self.offset = QPointF(0, 0)     # 相对锚点的偏移（拖拽/惯性）
@@ -761,7 +799,7 @@ class ShirokoPet(QWidget):
             # 有两帧走路图就交替播，没有就退回单帧
             if "walk_a" in self.poses and "walk_b" in self.poses:
                 return "walk_a" if int(self.walk_phase) % 2 == 0 else "walk_b"
-            return "walk"
+            return self.skin.get("roam_pose") or "idle"
         if self.blinking:
             return "blink"
         return "idle"
@@ -997,9 +1035,87 @@ class ShirokoPet(QWidget):
         self.hold_pose("angry", 2600)
         self.say(random.choice(ANGRY_LINES))
 
+    # ---------------- 形态（皮肤） ----------------
+    def load_skin(self, key):
+        """按形态把立绘读进来，并建立「逻辑名 -> 图片」的映射。
+
+        逻辑名是游戏逻辑里用的（idle / talk / walk / eat …），
+        每个形态用 map 把它翻成自己那套图的文件名；没写的就用同名文件。
+        """
+        skin = SKINS[key]
+        d = os.path.join(ASSETS, skin["dir"])
+        raw = {}
+        try:
+            files = sorted(os.listdir(d))
+        except OSError:
+            files = []
+        for fn in files:
+            if not fn.lower().endswith(".png"):
+                continue
+            name = fn[:-4]
+            if name.startswith("_"):
+                continue
+            pm = QPixmap(os.path.join(d, fn))
+            if not pm.isNull():
+                raw[name] = pm
+        if "idle" not in raw:
+            raise SystemExit("找不到 %s/idle.png（先跑素材脚本）" % skin["dir"])
+
+        # 每张图内容的上沿，气泡要贴在头顶而不是画布顶端
+        tops = {}
+        try:
+            with open(os.path.join(d, "meta.json"), "r", encoding="utf-8") as f:
+                for k, v in json.load(f).items():
+                    tops[k] = float(v.get("top", 40)) / max(1.0, float(v.get("h", 280)))
+        except Exception:
+            pass
+
+        poses = dict(raw)
+        pose_top = dict(tops)
+        for logical, real in skin["map"].items():
+            if real in raw:
+                poses[logical] = raw[real]
+                pose_top[logical] = tops.get(real, 0.15)
+        for fallback in ("blink", "happy", "walk", "talk"):
+            poses.setdefault(fallback, poses["idle"])
+            pose_top.setdefault(fallback, pose_top.get("idle", 0.15))
+
+        self.poses = poses
+        self.pose_top = pose_top
+        self.skin_key = key
+        self.skin = skin
+        # 只有第一套形态才把用户额外丢进来的图列进菜单
+        self.extra_poses = [n for n in raw if n not in POSE_NAMES] if key == "classic" else []
+
+        ref = poses["idle"]
+        self.disp_w = int(ref.width() * self.scale)
+        self.disp_h = int(ref.height() * self.scale)
+        self.pad_top = int(skin.get("pad_top", 46))
+
+    def switch_skin(self, key):
+        if key == self.skin_key or key not in SKINS:
+            return
+        self.load_skin(key)
+        self.pose_hold = None
+        self.pose_hold_ms = 0
+        self.action = None
+        self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
+        self.resize(self.disp_w + self.pad_x * 2,
+                    self.disp_h + self.pad_top + self.pad_bottom)
+        self.cfg["skin"] = key
+        save_config(self.cfg)
+        self.build_tray()
+        self.go_home()
+        self.say(self.skin["intro"])
+        self.update()
+
     # ---------------- 托盘 ----------------
     def build_tray(self):
-        self.tray = QSystemTrayIcon(QIcon(self.poses['idle']), self)
+        if getattr(self, "tray", None) is None:
+            self.tray = QSystemTrayIcon(QIcon(self.poses["idle"]), self)
+        else:
+            self.tray.setIcon(QIcon(self.poses["idle"]))
+        old_menu = getattr(self, "menu", None)
         self.menu = QMenu()
         act_status = QAction("看看她的状态", self)
         act_status.triggered.connect(self.show_status)
@@ -1012,7 +1128,7 @@ class ShirokoPet(QWidget):
         act_rps = QAction("和她猜拳", self)
         act_rps.triggered.connect(self.play_rps)
         act_top = QAction("始终置顶", self, checkable=True)
-        act_top.setChecked(True)
+        act_top.setChecked(getattr(self, "always_top", True))
         act_top.triggered.connect(self.toggle_top)
         act_walk = QAction("让她溜达一圈", self)
         act_walk.triggered.connect(self.start_walk)
@@ -1037,9 +1153,9 @@ class ShirokoPet(QWidget):
         self.act_auto.setChecked(self.auto_pose)
         self.act_auto.toggled.connect(self.toggle_auto_pose)
 
-        # 「让她做点什么」子菜单：把立绘表里的小姿势都放出来
+        # 「让她做点什么」子菜单：把当前形态的小姿势都放出来
         self.act_menu = QMenu("让她做点什么", self)
-        for name, label in POSE_MENU:
+        for name, label in self.skin["menu"]:
             if name not in self.poses:
                 continue
             a = QAction(label, self)
@@ -1050,6 +1166,16 @@ class ShirokoPet(QWidget):
             a = QAction(name, self)
             a.triggered.connect(lambda _=False, n=name: self.act_out(n))
             self.act_menu.addAction(a)
+
+        # 「切换形态」子菜单
+        self.skin_menu = QMenu("切换形态", self)
+        self.skin_acts = {}
+        for key in SKIN_ORDER:
+            a = QAction(SKINS[key]["label"], self, checkable=True)
+            a.setChecked(key == self.skin_key)
+            a.triggered.connect(lambda _=False, k=key: self.switch_skin(k))
+            self.skin_menu.addAction(a)
+            self.skin_acts[key] = a
 
         self.menu.addAction(act_status)
         self.menu.addSeparator()
@@ -1062,6 +1188,7 @@ class ShirokoPet(QWidget):
         self.menu.addMenu(self.act_menu)
         self.menu.addAction(self.act_auto)
         self.menu.addSeparator()
+        self.menu.addMenu(self.skin_menu)
         self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
         self.menu.addAction(act_go_home)
@@ -1072,14 +1199,17 @@ class ShirokoPet(QWidget):
         self.menu.addSeparator()
         self.menu.addAction(act_quit)
         self.tray.setContextMenu(self.menu)
-        self.tray.setToolTip("砂狼白子 Q版桌宠")
+        self.tray.setToolTip("砂狼白子 Q版桌宠 · " + self.skin["label"])
         self.tray.show()
+        if old_menu is not None:
+            old_menu.deleteLater()
 
     def quit_app(self):
         self.save_progress()
         QApplication.quit()
 
     def toggle_top(self, checked):
+        self.always_top = bool(checked)
         flags = self.windowFlags()
         if checked:
             flags |= Qt.WindowStaysOnTopHint
@@ -1194,7 +1324,7 @@ class ShirokoPet(QWidget):
                 and not self.dragging and not self.walking and not self.action):
             self.sleeping = True
             self.blinking = True
-            self.sleep_pose = random.choice(SLEEP_POSES)
+            self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
             self.pose_hold = None
             self.pose_hold_ms = 0
 
@@ -1341,7 +1471,7 @@ class ShirokoPet(QWidget):
         # 先掷一次骰子：自己找点事做（看手机 / 钓鱼 / 打电脑 / 钻纸箱…）
         # 默认关掉，只有托盘里手动打开才会在待机时换姿势
         if self.auto_pose and mood > 40 and energy > 30 and random.random() < 0.32:
-            name = random.choice(ANTIC_POSES)
+            name = random.choice(self.skin.get("antic") or ANTIC_POSES)
             dur = random.randint(2800, 5200)
             self.hold_pose(name, dur)
             self.action = "pose"
@@ -1652,7 +1782,7 @@ class ShirokoPet(QWidget):
         cy = base_y - self.disp_h / 2.0     # 形象中心，给 Zzz / 气泡定位用
 
         # 睡觉 Zzz（自带 Zzz 的姿势就不重复画了）
-        if self.sleeping and pose_name not in SLEEP_HAS_ZZZ:
+        if self.sleeping and pose_name not in self.skin["sleep_zzz"]:
             self.draw_zzz(p, cx, cy)
 
         # 飘心
