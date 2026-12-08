@@ -32,6 +32,13 @@
 两套的逻辑是同一套 —— 点她、摸头、喂饭团、猜拳、生气，都会自动换成对面那套里对应的表情。
 表情版是半身像，没有走路帧，走动时保持默认表情（窗口照常移动）。
 
+## 大小可调
+
+右键 →「人物大小」六档，或者按住 **Ctrl 在她身上滚滚轮**（每次 5%，45%~220%）。
+以脚底中心为基准，调大时往上长，位置不会跳；选完记在 `pet_config.json` 里。
+
+![sizes](docs/sizes.png)
+
 ## 特性
 
 - **29 张立绘**：站立 / 走路 / 说话 / 眨眼 / 笑 / 难过 / 生气 / 大哭 / 害羞 / 惊讶 / 吃东西 / 喝东西 / 打电脑 / 刷手机 / 钓鱼 / 抱礼物 / 钻纸箱 / 举牌子 / 坐雪橇 / 9 种睡姿
@@ -258,7 +265,7 @@ shiroko_pet/
 │  ├─ poses_expr/            表情版 23 张立绘 + meta.json
 │  ├─ icon.ico               程序图标
 │  └─ source.png             最早的插画（已不再使用）
-├─ docs/                     预览图（screenshot / poses / poses_expr / skins / panel / rps）
+├─ docs/                     预览图（screenshot / poses / poses_expr / skins / sizes / panel / rps）
 └─ README.md
 ```
 
