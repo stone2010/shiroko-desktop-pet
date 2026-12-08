@@ -154,6 +154,20 @@ def clamp(v, lo=0.0, hi=100.0):
     return max(lo, min(hi, v))
 
 
+# 眨眼节奏：间隔 4.5~9.5 秒（原来 2.4~5.6 秒，看着像一直在闪），
+# 每次闭眼 120ms，偶尔连眨两下更像活的
+BLINK_MIN_MS = 4500
+BLINK_MAX_MS = 9500
+BLINK_LEN_MS = 120
+
+# 换姿势时的交叉淡入时长（毫秒），避免表情硬切
+FADE_MS = 130.0
+
+# 人物大小：百分比相对 100%，范围 45~220
+SIZE_PRESETS = (60, 80, 100, 125, 150, 200)
+SIZE_MIN, SIZE_MAX = 45, 220
+
+
 def load_config():
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -649,8 +663,16 @@ class ShirokoPet(QWidget):
             self.skin_key = "classic"
         self.skin = SKINS[self.skin_key]
 
-        # 立绘是 240px 高的角色，缩到和原来差不多大
-        self.scale = 0.95
+        # 立绘是 240px 高的角色；base_scale 是 100% 时的大小，
+        # 实际大小 = base_scale * size_percent / 100，托盘或 Ctrl+滚轮都能改
+        self.base_scale = 0.95
+        self.size_percent = 100
+        try:
+            self.size_percent = int(load_config().get("size_percent", 100))
+        except Exception:
+            self.size_percent = 100
+        self.size_percent = max(SIZE_MIN, min(SIZE_MAX, self.size_percent))
+        self.scale = self.base_scale * self.size_percent / 100.0
         self.pad_x = 6
         self.pad_top = 46
         self.pad_bottom = 6
@@ -669,9 +691,15 @@ class ShirokoPet(QWidget):
         self.idle_ms = 0
         self.happy_ms = 0
         self.pat_ms = 0
+        self.pat_locked = False      # 摸过一次后，鼠标不离开就不再摸
         # 立绘：一次性姿势（吃掉/生气/哭…）盖在基础状态上，倒计时结束自动回位
         self.pose_hold = None
         self.pose_hold_ms = 0
+        # 交叉淡入：换姿势时把上一张按透明度叠一下，避免硬切
+        self.pose_now = "idle"
+        self.prev_pose = None
+        self.fade_k = 1.0
+        self.fade_dur = FADE_MS
         self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
 
         # ---- 物理 ----
@@ -757,7 +785,7 @@ class ShirokoPet(QWidget):
 
         self.blink_timer = QTimer(self)
         self.blink_timer.timeout.connect(self.do_blink)
-        self.blink_timer.start(3200)
+        self.blink_timer.start(random.randint(BLINK_MIN_MS, BLINK_MAX_MS))
 
         self.key_was_down = False
         self.key_timer = QTimer(self)
@@ -825,7 +853,7 @@ class ShirokoPet(QWidget):
         return self.default_home()
 
     def go_home(self):
-        self.anchor = QPoint(self.home)
+        self.anchor = self._clamp_to_screen(QPoint(self.home))
         self.offset = QPointF(0, 0)
         self.vel = QPointF(0, 0)
         self.walking = False
@@ -1109,6 +1137,69 @@ class ShirokoPet(QWidget):
         self.say(self.skin["intro"])
         self.update()
 
+    def _clamp_to_screen(self, pt):
+        """把窗口左上角收进屏幕可用区，免得放大或换形态后压到任务栏。"""
+        scr = QApplication.primaryScreen().availableGeometry()
+        return QPoint(
+            max(scr.left() + 2, min(pt.x(), scr.right() - self.width() - 2)),
+            max(scr.top() + 2, min(pt.y(), scr.bottom() - self.height() - 2)))
+
+    # ---------------- 大小 ----------------
+    def apply_scale(self, percent, persist=True, notify=False):
+        """按百分比调整人物大小。
+
+        以「脚底中心」为基准：调大时向上长、左右居中，位置不会跳；
+        默认位置一起跟着挪，之后溜达回来还是同一个地方。
+        """
+        percent = max(SIZE_MIN, min(SIZE_MAX, int(round(percent))))
+        if percent == self.size_percent and getattr(self, "_scale_ready", False):
+            return
+        old_pos = self.pos()
+        old_w, old_h = self.width(), self.height()
+
+        self.size_percent = percent
+        self.scale = self.base_scale * percent / 100.0
+        ref = self.poses["idle"]
+        self.disp_w = max(1, int(ref.width() * self.scale))
+        self.disp_h = max(1, int(ref.height() * self.scale))
+        self.resize(self.disp_w + self.pad_x * 2,
+                    self.disp_h + self.pad_top + self.pad_bottom)
+
+        dx = (old_w - self.width()) // 2
+        dy = old_h - self.height()
+        self.anchor = self._clamp_to_screen(QPoint(old_pos.x() + dx, old_pos.y() + dy))
+        self.move(self.anchor)
+        # 默认位置跟着脚底一起挪，之后溜达回来还是同一个地方
+        self.home = QPoint(self.home.x() + dx, self.home.y() + dy)
+        self._scale_ready = True
+        self._sync_size_menu()
+
+        if persist:
+            self.cfg["size_percent"] = percent
+            self.cfg["home_x"] = self.home.x()
+            self.cfg["home_y"] = self.home.y()
+            save_config(self.cfg)
+        if notify:
+            self.say(random.choice([
+                "这个大小合适吗？",
+                "再大就放不下了。",
+                "这样看得清我吧。",
+            ]))
+        self.update()
+
+    def _sync_size_menu(self):
+        for pct, act in getattr(self, "size_acts", {}).items():
+            act.setChecked(pct == self.size_percent)
+
+    def wheelEvent(self, ev):
+        # 按住 Ctrl 滚滚轮直接缩放
+        if ev.modifiers() & Qt.ControlModifier:
+            step = 5 if ev.angleDelta().y() > 0 else -5
+            self.apply_scale(self.size_percent + step)
+            ev.accept()
+            return
+        super().wheelEvent(ev)
+
     # ---------------- 托盘 ----------------
     def build_tray(self):
         if getattr(self, "tray", None) is None:
@@ -1177,6 +1268,20 @@ class ShirokoPet(QWidget):
             self.skin_menu.addAction(a)
             self.skin_acts[key] = a
 
+        # 「人物大小」子菜单
+        self.size_menu = QMenu("人物大小", self)
+        self.size_acts = {}
+        for pct in SIZE_PRESETS:
+            a = QAction("%d%%" % pct, self, checkable=True)
+            a.setChecked(pct == self.size_percent)
+            a.triggered.connect(lambda _=False, p=pct: self.apply_scale(p, notify=True))
+            self.size_menu.addAction(a)
+            self.size_acts[pct] = a
+        self.size_menu.addSeparator()
+        hint = QAction("也可以按住 Ctrl 滚滚轮", self)
+        hint.setEnabled(False)
+        self.size_menu.addAction(hint)
+
         self.menu.addAction(act_status)
         self.menu.addSeparator()
         self.menu.addAction(act_feed)
@@ -1189,6 +1294,7 @@ class ShirokoPet(QWidget):
         self.menu.addAction(self.act_auto)
         self.menu.addSeparator()
         self.menu.addMenu(self.skin_menu)
+        self.menu.addMenu(self.size_menu)
         self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
         self.menu.addAction(act_go_home)
@@ -1340,6 +1446,15 @@ class ShirokoPet(QWidget):
             self.move(self.anchor.x() + int(self.offset.x()),
                       self.anchor.y() + int(self.offset.y()))
 
+        # 姿势变化：记下上一张做交叉淡入，避免表情硬切
+        cur_pose = self.current_pose()
+        if cur_pose != self.pose_now:
+            self.prev_pose = self.pose_now
+            self.pose_now = cur_pose
+            self.fade_k = 0.0
+        if self.fade_k < 1.0:
+            self.fade_k = min(1.0, self.fade_k + dt / self.fade_dur)
+
         self.update()
 
     # ---------------- 属性衰减 ----------------
@@ -1430,21 +1545,29 @@ class ShirokoPet(QWidget):
             if self.next_action_ms <= 0:
                 self.start_idle_action()
     def update_pat(self, dt):
-        """鼠标停在头顶区域 → 摸头反应。"""
+        """鼠标停在头顶区域 → 摸头反应。摸完要等鼠标离开才会再摸一次。"""
         if self.dragging or self.sleeping:
             self.pat_ms = 0
+            self.pat_locked = False
             return
         pt = self.cursor().pos()
         cx = self.x() + self.width() / 2.0
         top = self.y() + self.pad_top + self.disp_h * 0.02
         bot = self.y() + self.pad_top + self.disp_h * 0.52
         half = self.disp_w * 0.42
-        if cx - half < pt.x() < cx + half and top < pt.y() < bot:
+        inside = (cx - half < pt.x() < cx + half and top < pt.y() < bot)
+        if inside:
+            # 已经摸过一次：鼠标还赖在头上就不再触发，
+            # 否则会「害羞→开心→害羞」每两秒循环一次，看着像表情在乱切
+            if self.pat_locked:
+                return
             self.pat_ms += dt
             if self.pat_ms > 480 and self.happy_ms <= 0:
                 self.make_happy(pat=True)
+                self.pat_locked = True
         else:
             self.pat_ms = max(0, self.pat_ms - dt * 2)
+            self.pat_locked = False
 
     # ---------------- 小动作 ----------------
     def play(self, kind):
@@ -1724,13 +1847,16 @@ class ShirokoPet(QWidget):
             return
         self.blinking = True
         self.update()
-        QTimer.singleShot(130, self.end_blink)
+        QTimer.singleShot(BLINK_LEN_MS, self.end_blink)
 
     def end_blink(self):
         if self.action != "stretch":
             self.blinking = False
         self.update()
-        self.blink_timer.start(random.randint(2400, 5600))
+        # 偶尔连眨两下，比每次都一模一样自然
+        if not self.sleeping and random.random() < 0.22:
+            QTimer.singleShot(random.randint(150, 250), self.do_blink)
+        self.blink_timer.start(random.randint(BLINK_MIN_MS, BLINK_MAX_MS))
 
     def check_keys(self):
         down = any_key_pressed()
@@ -1741,13 +1867,23 @@ class ShirokoPet(QWidget):
         self.key_was_down = down
 
     # ---------------- 绘制 ----------------
+    def draw_sprite(self, p, pix, cx, base_y, sx, sy):
+        """把一张立绘按当前的呼吸 / 倾斜 / 挤压画到脚底基准线上。"""
+        p.save()
+        p.translate(cx + self.gaze_x, base_y + self.gaze_y)
+        p.rotate(self.tilt + self.act_tilt + self.gaze_x * 0.35)
+        p.scale(sx, sy)
+        p.translate(-self.disp_w / 2.0, -self.disp_h)
+        p.drawPixmap(0, 0, self.disp_w, self.disp_h, pix)
+        p.restore()
+
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
 
-        pose_name = self.current_pose()
+        pose_name = self.pose_now
         pix = self.poses.get(pose_name, self.poses["idle"])
 
         breath = math.sin(self.phase) * 2.0
@@ -1769,15 +1905,17 @@ class ShirokoPet(QWidget):
         if getattr(self, "dashing", False):
             self.draw_speed_lines(p, cx, base_y)
 
-        p.save()
-        p.translate(cx + self.gaze_x, base_y + self.gaze_y)
-        p.rotate(self.tilt + self.act_tilt + self.gaze_x * 0.35)
-        p.scale(sx, sy)
-        p.translate(-self.disp_w / 2.0, -self.disp_h)
-        p.drawPixmap(0, 0, self.disp_w, self.disp_h, pix)
-
-        # 新立绘自带腮红，不再叠程序化的那一层
-        p.restore()
+        # 换姿势时新的那张淡入盖上去（底图保持不透明，避免半透明重影）。
+        # 眨眼不做淡入：闭眼只 120ms，淡入会让眼睛闭不到底，看着像抽搐。
+        if (self.fade_k < 1.0 and self.prev_pose
+                and self.prev_pose != pose_name and not self.walking
+                and pose_name != "blink" and self.prev_pose != "blink"):
+            prev = self.poses.get(self.prev_pose)
+            if prev is not None and prev.cacheKey() != pix.cacheKey():
+                self.draw_sprite(p, prev, cx, base_y, sx, sy)
+                p.setOpacity(self.fade_k)
+        self.draw_sprite(p, pix, cx, base_y, sx, sy)
+        p.setOpacity(1.0)
 
         cy = base_y - self.disp_h / 2.0     # 形象中心，给 Zzz / 气泡定位用
 
