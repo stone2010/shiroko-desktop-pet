@@ -95,12 +95,34 @@ POSE_MENU_EXPR = [
     ("peek_out", "探头看你"),
 ]
 
-# ---- 形态（皮肤）----
+# 第三套形态的菜单（虎头帽，半身特写，没有道具）
+POSE_MENU_TIGER = [
+    ("think", "认真想事情"),
+    ("serious", "板起脸"),
+    ("laugh", "大笑"),
+    ("happy2", "超开心"),
+    ("smug", "得意"),
+    ("tsundere", "傲娇一下"),
+    ("excited", "兴奋起来"),
+    ("nervous", "紧张"),
+    ("scared", "吓一跳"),
+    ("speechless", "无语"),
+    ("tired", "有点累"),
+    ("doze", "打个瞌睡"),
+    ("hide", "躲起来"),
+    ("peek_out", "偷看你"),
+    ("peek", "探头看你"),
+    ("box", "趴在桌上"),
+]
+
+# ---- 形态（皮肤 = 一顶帽子）----
+# 帽子是画在立绘里的，所以「换帽子」= 换一整套立绘。每套帽子有自己的名字、
+# 台词和小动作菜单；换帽子的时候她会针对这顶帽子说一句话。
 # map 把「逻辑姿势名」映射到这套图里的文件名；没有 map 的形态直接用同名文件。
 # 逻辑名是游戏逻辑里用的：idle / blink / happy / talk / walk / sleigh / eat / angry / sad / cry / shy / surprised
 SKINS = {
     "classic": {
-        "label": "圣诞道具版",
+        "label": "圣诞帽 · 全身",
         "dir": "poses",
         "sleep": SLEEP_POSES,
         "sleep_zzz": SLEEP_HAS_ZZZ,
@@ -112,7 +134,7 @@ SKINS = {
         "intro": "换回原来那套啦。",
     },
     "expr": {
-        "label": "表情版",
+        "label": "圣诞帽 · 半身",
         "dir": "poses_expr",
         "sleep": ["sleep", "sleep2", "doze"],
         "sleep_zzz": {"sleep"},
@@ -139,8 +161,36 @@ SKINS = {
         "pad_top": 64,               # 半身像贴顶，气泡多留点空间
         "intro": "换成表情版了，看得清脸吧。",
     },
+    "tiger": {
+        "label": "虎头帽 · 半身",
+        "dir": "poses_tiger",
+        "sleep": ["sleep", "doze"],
+        "sleep_zzz": {"sleep"},
+        "menu": POSE_MENU_TIGER,
+        "antic": ["think", "serious", "laugh", "hide", "peek", "tired", "doze", "smug"],
+        "map": {
+            "idle": "idle",
+            "blink": "idle",         # 没有单独闭眼帧
+            "happy": "happy",
+            "talk": "mumble",        # 嘟囔
+            "walk": "idle",          # 半身像，走动时保持默认
+            "sleigh": "excited",
+            "eat": "happy2",
+            "angry": "angry",
+            "sad": "tired",
+            "cry": "scared",
+            "shy": "shy",
+            "surprised": "surprised",
+            "phone": "think",        # 这套图没有手机，用「思考」顶
+            "drink": "happy",
+            "drag": "nervous",       # 被拎起来：紧张
+        },
+        "roam_pose": None,
+        "pad_top": 62,
+        "intro": "虎头帽。耳朵是软的，别捏。",
+    },
 }
-SKIN_ORDER = ["classic", "expr"]
+SKIN_ORDER = ["classic", "expr", "tiger"]
 
 
 # 演示模式：python pet.py --demo  会依次播放所有动作，方便预览
@@ -205,7 +255,7 @@ def pick_line(pool):
 # 台词停留多久，姿势就停多久 —— 表情和话必须是同一个意思。
 # 只写字符串也行，那就是「只是说话」，姿势不变。
 LINES = [
-    # 日常
+    # ---- 日常 ----
     ("happy", "老师，今天也要加油哦。"),
     ("talk", "嗯……这个任务，我能完成。"),
     ("talk", "我在盯着你打字呢。"),
@@ -218,14 +268,32 @@ LINES = [
     ("shy", "我不太会说话，但我会一直在这里。"),
     ("happy", "今天的天气，适合出门。"),
     ("sad", "窗外的声音，有点吵。"),
-    # 便利店 / 吃的
+    ("talk", "屏幕亮度调低一点，眼睛会舒服些。"),
+    ("talk", "桌面上东西太多了，收拾一下吧。"),
+    ("happy", "房间很干净，心情也会变好。"),
+    ("talk", "坐姿。背挺直。"),
+    ("surprised", "你的水杯已经空了很久了。"),
+    ("happy", "窗台上有光，晒一会儿吧。"),
+    ("talk", "时间过得比想象中快。"),
+    ("talk", "今天还剩多少事没做完？"),
+    ("happy", "做完一件，就少一件。"),
+    ("sad", "外面在下雨，出门记得带伞。"),
+    ("talk", "冷的话，把外套穿上。"),
+    # ---- 便利店 / 吃的 ----
     ("happy", "要一起去便利店吗？"),
     ("happy", "便利店的关东煮，第二份半价。"),
     ("happy", "我买了两个饭团，一个给你。"),
     ("talk", "冰箱里有牛奶，记得喝。"),
     ("sad", "肚子饿的话，效率会下降的。"),
     ("drink", "热可可，加双份糖。"),
-    # 战斗 / 训练
+    ("happy", "金枪鱼蛋黄酱，是最优解。"),
+    ("talk", "饭团要趁海苔还脆的时候吃。"),
+    ("surprised", "你把我的布丁吃掉了？"),
+    ("angry", "最后一个，是我的。"),
+    ("eat", "……好吃。下次还买这个。"),
+    ("drink", "温水。对身体最好。"),
+    ("happy", "便利店的灯，晚上看着很安心。"),
+    # ---- 战斗 / 训练 ----
     ("happy", "今天也一起战斗吧！"),
     ("happy", "我可是很擅长射击的。"),
     ("talk", "准星再稳一点就好了。"),
@@ -234,19 +302,31 @@ LINES = [
     ("talk", "体力是基础，别熬夜。"),
     ("surprised", "弹药带够了吗？"),
     ("talk", "掩体后面，比较安全。"),
-    # 骑车
+    ("talk", "呼吸。瞄准。然后扣扳机。"),
+    ("happy", "十环。看到了吗？"),
+    ("talk", "训练不是重复，是修正。"),
+    ("sad", "今天状态不好，手感是骗不了人的。"),
+    ("surprised", "有人从侧面靠近——开玩笑的。"),
+    ("talk", "战术上，撤退也是选择。"),
+    # ---- 骑车 ----
     ("happy", "等下有骑行训练，老师要来吗？"),
     ("talk", "骑车上坡的时候，什么都不要想。"),
     ("happy", "风很大的时候，反而很清醒。"),
     ("surprised", "下坡要收力，不然会摔。"),
-    # 关心
+    ("talk", "车链该上油了。"),
+    ("happy", "骑到没有力气为止，很舒服。"),
+    # ---- 关心 ----
     ("talk", "眼睛干的话，闭一会儿。"),
     ("talk", "水杯空了，去接一点吧。"),
     ("happy", "任务做不完也没关系，明天继续。"),
     ("sad", "你看起来有点累。"),
     ("shy", "我在这里，不用一个人扛。"),
     ("talk", "深呼吸，慢慢来。"),
-    # 白子式发言
+    ("sad", "肩膀僵了。转一转。"),
+    ("talk", "连续工作两小时了，休息五分钟。"),
+    ("shy", "累了的话……可以靠着我。"),
+    ("happy", "你今天已经做得够多了。"),
+    # ---- 白子式发言 ----
     ("talk", "嗯。这个方案，很有效率。"),
     ("talk", "……沉默也是回答的一种。"),
     ("talk", "如果迷路了，就回到起点。"),
@@ -257,13 +337,72 @@ LINES = [
     ("shy", "再摸头的话……我会当真的。"),
     ("talk", "这不是命令，是建议。"),
     ("talk", "我没有在发呆，只是在等。"),
-    # 会配上动作的几句
+    ("talk", "结论先写，理由后补。"),
+    ("talk", "不确定的事，先做一遍再说。"),
+    ("talk", "计划赶不上变化，所以要有第二个计划。"),
+    ("angry", "同样的话，我不想说第三遍。"),
+    ("happy", "这个我可以。交给我。"),
+    ("talk", "沉默的时候，我在整理。"),
+    ("surprised", "……你刚才叫了我的名字？"),
+    ("talk", "我不擅长聊天，但擅长听。"),
+    # ---- 会配上动作的几句 ----
     ("phone", "……等一下，有消息。"),
     ("drink", "先喝口水，再说。"),
     ("sad", "有点累了……让我缓一下。"),
     ("cry", "……别看我。"),
     ("happy", "今天的状态，很好。"),
+    ("eat", "边吃边说吧，我不急。"),
+    ("phone", "群里在讨论作战计划。"),
+    ("surprised", "手机没电了。你的充电器呢？"),
+    # ---- 帽子相关 ----
+    ("happy", "帽子戴好了吗？有没有歪。"),
+    ("shy", "别一直盯着帽子看。"),
+    ("talk", "帽子是护具的一种。……大概。"),
+    ("angry", "帽子不许乱动。"),
+    # ---- 相处 ----
+    ("happy", "在一起久了，连打字节奏都熟悉了。"),
+    ("shy", "今天也……在这里陪你。"),
+    ("talk", "你在忙，我就不说话。"),
+    ("surprised", "刚刚那个是笑点吗？我没跟上。"),
+    ("happy", "有你在，任务也没那么无聊。"),
+    ("talk", "明天也照常，对吧。"),
+    ("sad", "要走了吗……再坐一会儿。"),
+    ("shy", "晚安之前，记得关灯。"),
+    ("talk", "我会一直在这台电脑里。"),
+    ("happy", "回来啦。"),
+    ("surprised", "诶，已经这个点了？"),
+    ("angry", "又忘了吃饭。"),
+    ("talk", "做完这段，就奖励自己一下。"),
 ]
+
+# 每顶帽子专属的闲聊：换了帽子，说话的味道也换一点
+HAT_LINES = {
+    "classic": [
+        ("happy", "圣诞帽，是正式装备。"),
+        ("talk", "帽子上的绒球，会跟着走路晃。"),
+        ("shy", "这顶帽子……是别人送的。"),
+        ("happy", "下雪的话，戴着正好。"),
+        ("talk", "礼物盒里是给你的。别偷看。"),
+        ("surprised", "雪橇？我会开。真的。"),
+    ],
+    "expr": [
+        ("happy", "靠得近一点，看得清表情吧。"),
+        ("talk", "半身像也有半身像的好处。"),
+        ("shy", "别、别贴这么近。"),
+        ("surprised", "这样看着，是不是有点奇怪？"),
+        ("happy", "表情多一点，比较像我。"),
+    ],
+    "tiger": [
+        ("happy", "虎头帽。耳朵是软的，别捏。"),
+        ("talk", "帽子上那两只眼睛，会盯着你。"),
+        ("angry", "揪我帽子的耳朵，我会生气。"),
+        ("shy", "帽子很暖和……你要不要试试。"),
+        ("surprised", "耳朵动了？那是风。"),
+        ("happy", "戴着这个，冬天就不冷了。"),
+        ("talk", "虎头帽的意思是，把坏东西都赶走。"),
+        ("smug", "很适合我吧。"),
+    ],
+}
 
 PAT_LINES = [
     ("shy", "唔…嗯。"),
@@ -1077,6 +1216,7 @@ class ShirokoPet(QWidget):
 
     # ---------------- 连点 ----------------
     def register_click(self):
+        """记一次点击；连点太多次会生气。返回 True 表示这一下已经变成「生气」。"""
         now = time.time()
         self.click_times = [t for t in self.click_times if now - t < 2.0]
         self.click_times.append(now)
@@ -1086,6 +1226,19 @@ class ShirokoPet(QWidget):
         if len(self.click_times) >= 6:
             self.click_times = []
             self.get_angry()
+            return True
+        return False
+
+    def on_click(self):
+        """点一下 = 只换一个动作、只说一句话。
+
+        以前是「先摆 talk 再 say() 换姿势」，一次点击会闪两个动作；
+        现在只走 say() 这一条路，姿势和台词由同一句话决定。
+        """
+        self.hop_vel -= 2.0
+        if self.register_click():
+            return
+        self.say(self.idle_pool)
 
     def get_angry(self):
         self.stats["mood"] = clamp(self.stats["mood"] - 4)
@@ -1144,6 +1297,8 @@ class ShirokoPet(QWidget):
         self.pose_top = pose_top
         self.skin_key = key
         self.skin = skin
+        # 闲聊语料 = 通用 + 这顶帽子专属
+        self.idle_pool = list(LINES) + list(HAT_LINES.get(key, []))
         # 只有第一套形态才把用户额外丢进来的图列进菜单
         self.extra_poses = [n for n in raw if n not in POSE_NAMES] if key == "classic" else []
 
@@ -1168,6 +1323,14 @@ class ShirokoPet(QWidget):
         self.go_home()
         self.say(("happy", self.skin["intro"]))
         self.update()
+
+    def next_hat(self):
+        """轮着换下一顶帽子。"""
+        try:
+            i = (SKIN_ORDER.index(self.skin_key) + 1) % len(SKIN_ORDER)
+        except ValueError:
+            i = 0
+        self.switch_skin(SKIN_ORDER[i])
 
     def _clamp_to_screen(self, pt):
         """把窗口左上角收进屏幕可用区，免得放大或换形态后压到任务栏。"""
@@ -1290,8 +1453,8 @@ class ShirokoPet(QWidget):
             a.triggered.connect(lambda _=False, n=name: self.act_out(n))
             self.act_menu.addAction(a)
 
-        # 「切换形态」子菜单
-        self.skin_menu = QMenu("切换形态", self)
+        # 「换帽子」子菜单：每顶帽子就是一套立绘
+        self.skin_menu = QMenu("换帽子", self)
         self.skin_acts = {}
         for key in SKIN_ORDER:
             a = QAction(SKINS[key]["label"], self, checkable=True)
@@ -1299,6 +1462,10 @@ class ShirokoPet(QWidget):
             a.triggered.connect(lambda _=False, k=key: self.switch_skin(k))
             self.skin_menu.addAction(a)
             self.skin_acts[key] = a
+        act_hat_next = QAction("换一顶帽子", self)
+        act_hat_next.triggered.connect(self.next_hat)
+        self.skin_menu.addSeparator()
+        self.skin_menu.addAction(act_hat_next)
 
         # 「人物大小」子菜单
         self.size_menu = QMenu("人物大小", self)
@@ -1389,7 +1556,7 @@ class ShirokoPet(QWidget):
         气泡和姿势用同一个时长，话说完姿势就收回，不会话都说完了还挂着表情。
         """
         if src is None:
-            src = LINES
+            src = getattr(self, "idle_pool", LINES)
         pose = action = None
         if isinstance(src, str):
             text = src
@@ -2133,10 +2300,7 @@ class ShirokoPet(QWidget):
             else:
                 self.vel = QPointF(0, 0)
                 if self.moved_dist <= 8:
-                    self.hop_vel -= 2.0
-                    self.register_click()
-                    self.hold_pose("talk", 1800)
-                    self.say()
+                    self.on_click()
             self.offset = QPointF(0, 0)
             self.stretch = 0
             ev.accept()
