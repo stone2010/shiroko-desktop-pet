@@ -131,7 +131,7 @@ SKINS = {
         "map": {},
         "roam_pose": "walk",
         "pad_top": 46,
-        "intro": "换回原来那套啦。",
+        "intro": "圣诞帽，戴好了。",
     },
     "expr": {
         "label": "圣诞帽 · 半身",
@@ -159,7 +159,7 @@ SKINS = {
         },
         "roam_pose": None,           # 走动时不换姿势
         "pad_top": 64,               # 半身像贴顶，气泡多留点空间
-        "intro": "换成表情版了，看得清脸吧。",
+        "intro": "这顶也是圣诞帽，只是离得近。",
     },
     "tiger": {
         "label": "虎头帽 · 半身",
@@ -1310,17 +1310,25 @@ class ShirokoPet(QWidget):
     def switch_skin(self, key):
         if key == self.skin_key or key not in SKINS:
             return
+        old_pos = self.pos()
+        old_h = self.height()
         self.load_skin(key)
         self.pose_hold = None
         self.pose_hold_ms = 0
         self.action = None
+        # 换整套立绘不做交叉淡入，否则会短暂叠着上一套的姿势
+        self.prev_pose = None
+        self.fade_k = 1.0
         self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
         self.resize(self.disp_w + self.pad_x * 2,
                     self.disp_h + self.pad_top + self.pad_bottom)
+        # 换帽子时脚底别动：画布高度变了多少，窗口就往上挪多少
+        self.anchor = self._clamp_to_screen(
+            QPoint(old_pos.x(), old_pos.y() + old_h - self.height()))
+        self.move(self.anchor)
         self.cfg["skin"] = key
         save_config(self.cfg)
         self.build_tray()
-        self.go_home()
         self.say(("happy", self.skin["intro"]))
         self.update()
 
