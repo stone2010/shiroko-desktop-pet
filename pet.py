@@ -40,6 +40,7 @@ else:
     ASSETS = os.path.join(BASE, "assets")
 CONFIG_PATH = os.path.join(BASE, "pet_config.json")
 POSE_DIR = os.path.join(ASSETS, "poses")
+SFX_DIR = os.path.join(ASSETS, "sfx")
 
 # ---- 立绘表（assets/poses/*.png，由 make_sheet_assets.py 从总表切出来）----
 # 每个姿势都是一张透明 PNG，共用同一块画布、脚底对齐，切换时不会跳位
@@ -219,6 +220,27 @@ FADE_MS = 130.0
 # 人物大小：百分比相对 100%，范围 45~220
 SIZE_PRESETS = (60, 80, 100, 125, 150, 200)
 SIZE_MIN, SIZE_MAX = 45, 220
+
+# ---- 音效 ----
+# 说什么话 / 摆什么表情，就出什么声。键是逻辑姿势名，值是 assets/sfx 里的文件名。
+SFX_POSE = {
+    "talk": "click",        # 普通说话：极轻的一声「嗒」，当作她在应你
+    "idle": "click",
+    "happy": "happy",
+    "shy": "shy",
+    "sad": "sad",
+    "angry": "angry",
+    "cry": "cry",
+    "surprised": "surprised",
+    "eat": "eat",
+    "drink": "drink",
+    "sleigh": "dash",
+    "phone": "blip",        # 刷手机：轻轻一声
+    "box": "blip",
+}
+# 三档音量（0 是静音）
+SFX_LEVELS = (0.0, 0.35, 0.6, 0.9)
+SFX_LEVEL_NAMES = ("关", "小", "中", "大")
 
 
 def load_config():
@@ -544,6 +566,112 @@ def heart_path(size):
     return p
 
 
+class Sfx:
+    """音效播放器。
+
+    首选 QtMultimedia 的 QSoundEffect：能同时出声、能调音量。
+    万一打包环境里多媒体插件缺失，就退回 winsound（只能单声道、没有音量，
+    但绝不会让程序起不来）。两条路都不可用时就静默，不影响其他功能。
+    """
+
+    def __init__(self, parent=None, level=2):
+        self.level = max(0, min(len(SFX_LEVELS) - 1, int(level)))
+        self.effects = {}
+        self.paths = {}
+        self.groups = {}          # click -> [click1, click2, click3]
+        self._ready = None        # QSoundEffect.Status.Ready（版本差异，取到就用）
+        self.backend = "none"
+        try:
+            from PySide6.QtMultimedia import QSoundEffect
+            from PySide6.QtCore import QUrl
+            if os.path.isdir(SFX_DIR):
+                for fn in sorted(os.listdir(SFX_DIR)):
+                    if not fn.lower().endswith(".wav"):
+                        continue
+                    name = fn[:-4]
+                    p = os.path.join(SFX_DIR, fn)
+                    e = QSoundEffect(parent)
+                    e.setSource(QUrl.fromLocalFile(p))
+                    e.setLoopCount(1)
+                    e.setVolume(SFX_LEVELS[self.level])
+                    self.effects[name] = e
+                    self.paths[name] = p
+            if self.effects:
+                self.backend = "qt"
+                try:
+                    self._ready = QSoundEffect.Status.Ready
+                except Exception:
+                    self._ready = None
+        except Exception:
+            self.effects = {}
+        if not self.effects:
+            try:
+                import winsound  # noqa: F401
+                for fn in sorted(os.listdir(SFX_DIR)):
+                    if fn.lower().endswith(".wav"):
+                        self.paths[fn[:-4]] = os.path.join(SFX_DIR, fn)
+                if self.paths:
+                    self.backend = "winsound"
+            except Exception:
+                self.paths = {}
+                self.backend = "none"
+        # 同族音效分组（click1/2/3 -> click）
+        names = set(self.effects) | set(self.paths)
+        for nm in names:
+            base = nm.rstrip("0123456789")
+            if base != nm:
+                self.groups.setdefault(base, []).append(nm)
+
+    @property
+    def muted(self):
+        return self.level == 0
+
+    def set_level(self, level):
+        self.level = max(0, min(len(SFX_LEVELS) - 1, int(level)))
+        v = SFX_LEVELS[self.level]
+        for e in self.effects.values():
+            e.setVolume(v)
+
+    def _is_ready(self, e):
+        if self._ready is not None:
+            return e.status() == self._ready
+        return str(e.status()).endswith("Ready")
+
+    def _play_qt(self, name, tries=8):
+        """放音；还没解码完就等一会儿再试（刚启动的几百毫秒会这样）。"""
+        if self.level == 0:
+            return
+        e = self.effects.get(name)
+        if e is None:
+            return
+        if self._is_ready(e):
+            e.play()
+            return
+        if tries > 0:
+            QTimer.singleShot(150, lambda: self._play_qt(name, tries - 1))
+
+    def play(self, name):
+        """放一个音效。名字不存在或者静音就直接返回。"""
+        if self.level == 0 or not name:
+            return
+        # click1/click2/click3 这种同族音效，随机挑一个，避免每次点她都一个声
+        group = self.groups.get(name)
+        if group:
+            name = random.choice(group)
+        if self.backend == "qt":
+            self._play_qt(name)
+        elif self.backend == "winsound":
+            p = self.paths.get(name)
+            if p:
+                try:
+                    import winsound
+                    winsound.PlaySound(
+                        p, winsound.SND_FILENAME | winsound.SND_ASYNC
+                        | winsound.SND_NODEFAULT)
+                except Exception:
+                    pass
+
+
 class Bubble:
     """简单的台词气泡，带生命周期。"""
     def __init__(self, text, duration_ms=2600):
@@ -850,6 +978,13 @@ class ShirokoPet(QWidget):
         self.resize(self.disp_w + self.pad_x * 2,
                     self.disp_h + self.pad_top + self.pad_bottom)
 
+        # 音效（音量存在存档里，默认「中」）
+        try:
+            lvl = int(load_config().get("sfx_level", 2))
+        except Exception:
+            lvl = 2
+        self.sfx = Sfx(self, lvl)
+
         # ---- 状态 ----
         self.blinking = False
         self.sleeping = False
@@ -981,6 +1116,7 @@ class ShirokoPet(QWidget):
         self.action_sign = 1
         self.hold_pose(name, ms)
         self.idle_ms = 0
+        self.sfx.play(SFX_POSE.get(name, "blip"))
 
     def current_pose(self):
         if self.pose_hold and self.pose_hold_ms > 0:
@@ -1104,7 +1240,8 @@ class ShirokoPet(QWidget):
         self.affection = clamp(self.affection + d)
         after = self.level_of()
         if after != before and after in LEVEL_LINES:
-            QTimer.singleShot(1400, lambda t=LEVEL_LINES[after]: self.say(t))
+            QTimer.singleShot(
+                1400, lambda t=LEVEL_LINES[after]: self.say(t, sfx="level"))
 
     def is_night(self):
         h = datetime.datetime.now().hour
@@ -1127,7 +1264,7 @@ class ShirokoPet(QWidget):
     # ---------------- 喂食 ----------------
     def feed(self):
         if self.stats["hunger"] >= 92:
-            self.say(FULL_LINES)
+            self.say(FULL_LINES, sfx="error")
             return
         self.wake_up()
         self.stats["hunger"] = clamp(self.stats["hunger"] + 26)
@@ -1203,15 +1340,15 @@ class ShirokoPet(QWidget):
             self.add_affection(1.4)
             self.tilt_vel += random.choice([-0.8, 0.8])
             self.hold_pose("sad", 2000)
-            self.say(RPS_SHE_LOST)
+            self.say(RPS_SHE_LOST, sfx="lose")
         elif result == "lose":
             self.stats["mood"] = clamp(self.stats["mood"] + 3)
             self.add_affection(0.8)
             self.make_happy()
-            self.say(RPS_SHE_WON)
+            self.say(RPS_SHE_WON, sfx="win")
         else:
             self.add_affection(0.5)
-            self.say(RPS_DRAW)
+            self.say(RPS_DRAW, sfx="blip")
         self.save_progress()
 
     # ---------------- 连点 ----------------
@@ -1329,7 +1466,7 @@ class ShirokoPet(QWidget):
         self.cfg["skin"] = key
         save_config(self.cfg)
         self.build_tray()
-        self.say(("happy", self.skin["intro"]))
+        self.say(("happy", self.skin["intro"]), sfx="hat")
         self.update()
 
     def next_hat(self):
@@ -1393,6 +1530,16 @@ class ShirokoPet(QWidget):
     def _sync_size_menu(self):
         for pct, act in getattr(self, "size_acts", {}).items():
             act.setChecked(pct == self.size_percent)
+
+    def set_sfx_level(self, level):
+        """音效音量：关 / 小 / 中 / 大。"""
+        self.sfx.set_level(level)
+        self.cfg["sfx_level"] = self.sfx.level
+        save_config(self.cfg)
+        for i, act in getattr(self, "sfx_acts", {}).items():
+            act.setChecked(i == self.sfx.level)
+        if self.sfx.level > 0:
+            self.sfx.play("blip")
 
     def wheelEvent(self, ev):
         # 按住 Ctrl 滚滚轮直接缩放
@@ -1475,6 +1622,16 @@ class ShirokoPet(QWidget):
         self.skin_menu.addSeparator()
         self.skin_menu.addAction(act_hat_next)
 
+        # 「音效」子菜单
+        self.sfx_menu = QMenu("音效", self)
+        self.sfx_acts = {}
+        for i, nm in enumerate(SFX_LEVEL_NAMES):
+            a = QAction(nm, self, checkable=True)
+            a.setChecked(i == self.sfx.level)
+            a.triggered.connect(lambda _=False, v=i: self.set_sfx_level(v))
+            self.sfx_menu.addAction(a)
+            self.sfx_acts[i] = a
+
         # 「人物大小」子菜单
         self.size_menu = QMenu("人物大小", self)
         self.size_acts = {}
@@ -1502,6 +1659,7 @@ class ShirokoPet(QWidget):
         self.menu.addSeparator()
         self.menu.addMenu(self.skin_menu)
         self.menu.addMenu(self.size_menu)
+        self.menu.addMenu(self.sfx_menu)
         self.menu.addAction(act_top)
         self.menu.addAction(act_set_home)
         self.menu.addAction(act_go_home)
@@ -1553,8 +1711,8 @@ class ShirokoPet(QWidget):
         self.menu.exec(ev.globalPos())
 
     # ---------------- 气泡 ----------------
-    def say(self, src=None):
-        """说一句话，并摆出和这句话相配的表情。
+    def say(self, src=None, sfx=None):
+        """说一句话，并摆出和这句话相配的表情（顺带出个相配的音效）。
 
         src 可以是：
           - None      → 从日常语料里随便挑一句
@@ -1562,6 +1720,7 @@ class ShirokoPet(QWidget):
           - (姿势, 台词[, 小动作]) → 说话的同时摆出这个姿势
           - 上面这种列表 → 随机挑一条
         气泡和姿势用同一个时长，话说完姿势就收回，不会话都说完了还挂着表情。
+        sfx 可以指定音效名，不指定就按姿势自动配。
         """
         if src is None:
             src = getattr(self, "idle_pool", LINES)
@@ -1577,11 +1736,16 @@ class ShirokoPet(QWidget):
 
         ms = max(2200, min(6200, 1300 + len(text) * 110))
         self.bubble = Bubble(text, ms)
-        self.wake_up()
+        self.wake_up(silent=True)
         if action:
             self.play(action)
         if pose:
             self.hold_pose(pose, ms)
+        player = getattr(self, "sfx", None)
+        if player is not None and self.isVisible():   # 藏起来的时候不出声
+            name = sfx or SFX_POSE.get(pose or "", None)
+            if name:
+                player.play(name)
         self.update()
 
     # ---------------- 主循环 ----------------
@@ -1666,6 +1830,7 @@ class ShirokoPet(QWidget):
             self.sleep_pose = random.choice(self.skin["sleep"] or ["idle"])
             self.pose_hold = None
             self.pose_hold_ms = 0
+            self.sfx.play("sleep")
 
         # 粒子
         self.update_particles(dt)
@@ -1976,7 +2141,7 @@ class ShirokoPet(QWidget):
             # 有专门的摸头立绘就用它，没有就用害羞
             self.hold_pose("pat" if "pat" in self.poses else "shy", 1500)
         if pat and random.random() < 0.45:
-            self.say(PAT_LINES)
+            self.say(PAT_LINES, sfx="pat")
 
     def spawn_hearts(self, n):
         cx = self.width() / 2.0
@@ -2050,11 +2215,14 @@ class ShirokoPet(QWidget):
                           s * 0.05, s * 0.05)
 
     # ---------------- 视线 / 眨眼 / 按键 ----------------
-    def wake_up(self):
+    def wake_up(self, silent=False):
         self.idle_ms = 0
         if self.sleeping:
             self.sleeping = False
             self.blinking = False
+            player = getattr(self, "sfx", None)
+            if player is not None and not silent:
+                player.play("wake")
 
     def update_gaze(self):
         """让形象朝鼠标方向轻微偏移/倾斜，产生'在看你'的感觉。"""
@@ -2331,7 +2499,39 @@ class ShirokoPet(QWidget):
         super().closeEvent(ev)
 
 
+def sfx_selftest():
+    """--sfx-test：把音效后端和播放状态写进 sfx_test.txt，方便在打包版里排查。"""
+    app = QApplication(sys.argv)
+    w = ShirokoPet()
+    out = []
+
+    e = w.sfx.effects.get("happy")
+
+    def probe():
+        if e is not None:
+            out.append("t=%dms status=%s playing=%s"
+                       % (probe.t, e.status(), e.isPlaying()))
+        probe.t += 250
+        if probe.t < 2000:
+            QTimer.singleShot(250, probe)
+        else:
+            with open(os.path.join(BASE, "sfx_test.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(out) + "\n")
+            app.quit()
+
+    probe.t = 0
+    out.append("backend=" + w.sfx.backend)
+    out.append("sfx_dir=" + SFX_DIR)
+    out.append("level=%d effects=%d" % (w.sfx.level, len(w.sfx.effects)))
+    w.sfx.play("happy")
+    QTimer.singleShot(50, probe)
+    app.exec()
+
+
 def main():
+    if "--sfx-test" in sys.argv:
+        sfx_selftest()
+        return
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     w = ShirokoPet()

@@ -208,7 +208,10 @@ def trim_flat_edge(mask, cell):
         if sel.sum() < h * 0.5:
             return 2
         px = cell[:, x][sel].astype(np.int16)
-        if px.std() < 30 and px.mean() > 200:
+        mu = px.mean(0)
+        spread = float(mu.max() - mu.min())   # 通道差
+        if px.std() < 30 and px.mean() > 200 and spread > 12:
+            # 只剔「有颜色的」淡色板，白色毛球 / 白绒边通道差很小，必须留下
             return 1
         return 2
 
