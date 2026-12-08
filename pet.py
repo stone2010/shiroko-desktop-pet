@@ -131,6 +131,9 @@ SKINS = {
             "cry": "scared",         # 哭 -> 惊吓（眼里有泪）
             "shy": "shy",
             "surprised": "surprised",
+            # 这套图里没有道具，用神态顶替，别让台词说完姿势对不上
+            "phone": "think",
+            "drink": "happy",
         },
         "roam_pose": None,           # 走动时不换姿势
         "pad_top": 64,               # 半身像贴顶，气泡多留点空间
@@ -185,72 +188,95 @@ def save_config(cfg):
         pass
 
 
+def pick_line(pool):
+    """从语料里挑一条，统一成 (姿势 or None, 台词, 小动作 or None)。"""
+    item = random.choice(pool)
+    if isinstance(item, str):
+        return None, item, None
+    pose = item[0]
+    text = item[1]
+    action = item[2] if len(item) > 2 else None
+    return pose, text, action
+
+
+# 语料格式：(姿势, 台词) 或 (姿势, 台词, 附带小动作)
+# 姿势用逻辑名（idle/happy/sad/angry/cry/shy/surprised/talk/eat/drink/phone…），
+# 每套形态会自己映射成对应的图；说这句话的时候就把这个姿势摆出来，
+# 台词停留多久，姿势就停多久 —— 表情和话必须是同一个意思。
+# 只写字符串也行，那就是「只是说话」，姿势不变。
 LINES = [
     # 日常
-    "老师，今天也要加油哦。",
-    "嗯……这个任务，我能完成。",
-    "我在盯着你打字呢。",
-    "别偷懒，我看到了。",
-    "这个键按错了哦。",
-    "嗯？有什么事吗，老师。",
-    "休息一下也没关系。",
-    "已经坐了很久了，站起来动一动。",
-    "老师，肩膀借我靠一下。",
-    "我不太会说话，但我会一直在这里。",
-    "今天的天气，适合出门。",
-    "窗外的声音，有点吵。",
+    ("happy", "老师，今天也要加油哦。"),
+    ("talk", "嗯……这个任务，我能完成。"),
+    ("talk", "我在盯着你打字呢。"),
+    ("angry", "别偷懒，我看到了。"),
+    ("surprised", "这个键按错了哦。"),
+    ("surprised", "嗯？有什么事吗，老师。"),
+    ("happy", "休息一下也没关系。"),
+    ("talk", "已经坐了很久了，站起来动一动。", "stretch"),
+    ("shy", "老师，肩膀借我靠一下。"),
+    ("shy", "我不太会说话，但我会一直在这里。"),
+    ("happy", "今天的天气，适合出门。"),
+    ("sad", "窗外的声音，有点吵。"),
     # 便利店 / 吃的
-    "要一起去便利店吗？",
-    "便利店的关东煮，第二份半价。",
-    "我买了两个饭团，一个给你。",
-    "冰箱里有牛奶，记得喝。",
-    "肚子饿的话，效率会下降的。",
-    "热可可，加双份糖。",
+    ("happy", "要一起去便利店吗？"),
+    ("happy", "便利店的关东煮，第二份半价。"),
+    ("happy", "我买了两个饭团，一个给你。"),
+    ("talk", "冰箱里有牛奶，记得喝。"),
+    ("sad", "肚子饿的话，效率会下降的。"),
+    ("drink", "热可可，加双份糖。"),
     # 战斗 / 训练
-    "今天也一起战斗吧！",
-    "我可是很擅长射击的。",
-    "准星再稳一点就好了。",
-    "妨碍任务的东西，排除掉就好。",
-    "枪要定期保养，工具也一样。",
-    "体力是基础，别熬夜。",
-    "弹药带够了吗？",
-    "掩体后面，比较安全。",
+    ("happy", "今天也一起战斗吧！"),
+    ("happy", "我可是很擅长射击的。"),
+    ("talk", "准星再稳一点就好了。"),
+    ("talk", "妨碍任务的东西，排除掉就好。"),
+    ("talk", "枪要定期保养，工具也一样。"),
+    ("talk", "体力是基础，别熬夜。"),
+    ("surprised", "弹药带够了吗？"),
+    ("talk", "掩体后面，比较安全。"),
     # 骑车
-    "等下有骑行训练，老师要来吗？",
-    "骑车上坡的时候，什么都不要想。",
-    "风很大的时候，反而很清醒。",
-    "下坡要收力，不然会摔。",
+    ("happy", "等下有骑行训练，老师要来吗？"),
+    ("talk", "骑车上坡的时候，什么都不要想。"),
+    ("happy", "风很大的时候，反而很清醒。"),
+    ("surprised", "下坡要收力，不然会摔。"),
     # 关心
-    "眼睛干的话，闭一会儿。",
-    "水杯空了，去接一点吧。",
-    "任务做不完也没关系，明天继续。",
-    "你看起来有点累。",
-    "我在这里，不用一个人扛。",
-    "深呼吸，慢慢来。",
+    ("talk", "眼睛干的话，闭一会儿。"),
+    ("talk", "水杯空了，去接一点吧。"),
+    ("happy", "任务做不完也没关系，明天继续。"),
+    ("sad", "你看起来有点累。"),
+    ("shy", "我在这里，不用一个人扛。"),
+    ("talk", "深呼吸，慢慢来。"),
     # 白子式发言
-    "嗯。这个方案，很有效率。",
-    "……沉默也是回答的一种。",
-    "如果迷路了，就回到起点。",
-    "把复杂的事拆开，就不复杂了。",
-    "老师，你的呼吸乱了。",
-    "刚刚那句话，我记下来了。",
-    "偷懒被我抓到，要接受惩罚。",
-    "再摸头的话……我会当真的。",
-    "这不是命令，是建议。",
-    "我没有在发呆，只是在等。",
+    ("talk", "嗯。这个方案，很有效率。"),
+    ("talk", "……沉默也是回答的一种。"),
+    ("talk", "如果迷路了，就回到起点。"),
+    ("talk", "把复杂的事拆开，就不复杂了。"),
+    ("surprised", "老师，你的呼吸乱了。"),
+    ("talk", "刚刚那句话，我记下来了。"),
+    ("angry", "偷懒被我抓到，要接受惩罚。"),
+    ("shy", "再摸头的话……我会当真的。"),
+    ("talk", "这不是命令，是建议。"),
+    ("talk", "我没有在发呆，只是在等。"),
+    # 会配上动作的几句
+    ("phone", "……等一下，有消息。"),
+    ("drink", "先喝口水，再说。"),
+    ("sad", "有点累了……让我缓一下。"),
+    ("cry", "……别看我。"),
+    ("happy", "今天的状态，很好。"),
 ]
 
 PAT_LINES = [
-    "唔…嗯。",
-    "再摸一会儿也可以。",
-    "别、别摸太久……",
-    "……舒服。",
-    "头发会乱的。",
-    "老师的手，很暖。",
-    "只准摸三下。",
-    "再摸的话，我会当真的。",
+    ("shy", "唔…嗯。"),
+    ("shy", "再摸一会儿也可以。"),
+    ("shy", "别、别摸太久……"),
+    ("happy", "……舒服。"),
+    ("surprised", "头发会乱的。"),
+    ("shy", "老师的手，很暖。"),
+    ("angry", "只准摸三下。"),
+    ("shy", "再摸的话，我会当真的。"),
 ]
 
+# 走路时已经在走，不再额外换姿势
 WALK_LINES = [
     "去那边看看。",
     "散步时间。",
@@ -261,87 +287,87 @@ WALK_LINES = [
 
 # ---------------- v6：养成系统用的语料 ----------------
 HUNGRY_LINES = [
-    "肚子……在响。",
-    "老师，便利店还开着吗？",
-    "饭团……想吃。",
-    "能量不足了。",
-    "饿的时候，判断力会下降。",
+    ("sad", "肚子……在响。"),
+    ("sad", "老师，便利店还开着吗？"),
+    ("sad", "饭团……想吃。"),
+    ("sad", "能量不足了。"),
+    ("sad", "饿的时候，判断力会下降。"),
 ]
 
 FEED_LINES = [
-    "……谢谢。很好吃。",
-    "嗯。这个饭团，合格。",
-    "海苔是脆的，很好。",
-    "我吃得很慢，别催。",
-    "下次换金枪鱼口味。",
-    "吃饱了，效率会提高。",
+    ("eat", "……谢谢。很好吃。"),
+    ("eat", "嗯。这个饭团，合格。"),
+    ("eat", "海苔是脆的，很好。"),
+    ("eat", "我吃得很慢，别催。"),
+    ("eat", "下次换金枪鱼口味。"),
+    ("happy", "吃饱了，效率会提高。"),
 ]
 
 FULL_LINES = [
-    "已经吃不下了……",
-    "肚子很饱，先放着吧。",
-    "再吃就要跑不动了。",
+    ("eat", "已经吃不下了……"),
+    ("eat", "肚子很饱，先放着吧。"),
+    ("sad", "再吃就要跑不动了。"),
 ]
 
 DASH_LINES = [
-    "上车，抓紧。",
-    "……风很大。",
-    "骑车上坡的时候，什么都不要想。",
-    "下坡要收力——算了，冲。",
-    "跟上来，老师。",
+    ("sleigh", "上车，抓紧。"),
+    ("sleigh", "……风很大。"),
+    ("sleigh", "骑车上坡的时候，什么都不要想。"),
+    ("sleigh", "下坡要收力——算了，冲。"),
+    ("sleigh", "跟上来，老师。"),
 ]
 
 DASH_END_LINES = [
-    "……到了。",
-    "嗯，比预计快了三秒。",
-    "刹住了。",
+    ("sleigh", "……到了。"),
+    ("happy", "嗯，比预计快了三秒。"),
+    ("happy", "刹住了。"),
 ]
 
 NIGHT_LINES = [
-    "这么晚还不睡吗。",
-    "熬夜会影响明天的训练。",
-    "……我也困了。",
-    "深夜的屏幕，有点刺眼。",
+    ("sad", "这么晚还不睡吗。"),
+    ("sad", "熬夜会影响明天的训练。"),
+    ("sad", "……我也困了。"),
+    ("talk", "深夜的屏幕，有点刺眼。"),
 ]
 
 TIRED_LINES = [
-    "眼皮……有点重。",
-    "再撑一会儿就好。",
-    "想躺下。",
+    ("sad", "眼皮……有点重。"),
+    ("sad", "再撑一会儿就好。"),
+    ("sad", "想躺下。"),
 ]
 
 ANGRY_LINES = [
-    "别、别戳了！",
-    "再戳我要生气了。",
-    "……你在测试我的耐心吗。",
-    "停下。这是警告。",
+    ("angry", "别、别戳了！"),
+    ("angry", "再戳我要生气了。"),
+    ("angry", "……你在测试我的耐心吗。"),
+    ("angry", "停下。这是警告。"),
 ]
 
 LEVEL_LINES = {
-    "熟悉": "……我们好像熟了一点。",
-    "亲近": "老师，我现在会主动找你了。",
-    "依赖": "不在的时候，会有点安静。",
-    "最喜欢": "……这是我最喜欢的位置。就在这里。",
+    "熟悉": ("shy", "……我们好像熟了一点。"),
+    "亲近": ("happy", "老师，我现在会主动找你了。"),
+    "依赖": ("shy", "不在的时候，会有点安静。"),
+    "最喜欢": ("shy", "……这是我最喜欢的位置。就在这里。"),
 }
 
 # 猜拳
 RPS_SHE_LOST = [
-    "……再来。",
-    "运气而已。",
-    "刚才那局不算。",
-    "下次我会认真。",
-    "哼。",
+    ("sad", "……再来。"),
+    ("angry", "运气而已。"),
+    ("sad", "刚才那局不算。"),
+    ("angry", "下次我会认真。"),
+    ("angry", "哼。"),
 ]
 RPS_SHE_WON = [
-    "我赢了。",
-    "读你的动作，很简单。",
-    "这就是训练的成果。",
-    "承认吧，老师。",
+    ("happy", "我赢了。"),
+    ("happy", "读你的动作，很简单。"),
+    ("happy", "这就是训练的成果。"),
+    ("happy", "承认吧，老师。"),
 ]
 RPS_DRAW = [
-    "平局。",
-    "……再来一局。",
-    "我们的判断一样。",
+    ("talk", "平局。"),
+    ("talk", "……再来一局。"),
+    ("surprised", "我们的判断一样。"),
 ]
 
 # 属性每分钟自然衰减量
@@ -796,7 +822,13 @@ class ShirokoPet(QWidget):
 
     # ---------------- 立绘 ----------------
     def hold_pose(self, name, ms):
-        """临时换成某个姿势，ms 毫秒后自动回到基础状态。"""
+        """临时换成某个姿势，ms 毫秒后自动回到基础状态。
+
+        走路（含雪橇冲刺）时不换：窗口还在移动，换成站立图会像在滑行。
+        冲刺的 sleigh 姿势由 current_pose 自己给，不受这里影响。
+        """
+        if getattr(self, "walking", False):
+            return
         if name in self.poses:
             self.pose_hold = name
             self.pose_hold_ms = ms
@@ -868,7 +900,7 @@ class ShirokoPet(QWidget):
         self.cfg["home_x"] = self.home.x()
         self.cfg["home_y"] = self.home.y()
         save_config(self.cfg)
-        self.say("嗯，这里就是我的位置了。")
+        self.say(("happy", "嗯，这里就是我的位置了。"))
 
     def reset_home(self):
         """恢复出厂默认（右下角）。"""
@@ -877,7 +909,7 @@ class ShirokoPet(QWidget):
         self.cfg.pop("home_y", None)
         save_config(self.cfg)
         self.go_home()
-        self.say("回到右下角了。")
+        self.say(("talk", "回到右下角了。"))
 
     # ---------------- 养成数据 ----------------
     def load_progress(self):
@@ -942,21 +974,21 @@ class ShirokoPet(QWidget):
     def greet(self):
         h = datetime.datetime.now().hour
         if 5 <= h < 11:
-            txt = "早上好，老师。今天第一件事是什么？"
+            item = ("happy", "早上好，老师。今天第一件事是什么？")
         elif 11 <= h < 14:
-            txt = "中午了。饭吃了吗？"
+            item = ("talk", "中午了。饭吃了吗？")
         elif 14 <= h < 18:
-            txt = "下午了。这个时间，效率会下降。"
+            item = ("sad", "下午了。这个时间，效率会下降。")
         elif 18 <= h < 23:
-            txt = "天黑了。今天的任务，完成了吗？"
+            item = ("talk", "天黑了。今天的任务，完成了吗？")
         else:
-            txt = random.choice(NIGHT_LINES)
-        self.say(txt)
+            item = NIGHT_LINES
+        self.say(item)
 
     # ---------------- 喂食 ----------------
     def feed(self):
         if self.stats["hunger"] >= 92:
-            self.say(random.choice(FULL_LINES))
+            self.say(FULL_LINES)
             return
         self.wake_up()
         self.stats["hunger"] = clamp(self.stats["hunger"] + 26)
@@ -967,7 +999,7 @@ class ShirokoPet(QWidget):
         self.hop_vel -= 1.6
         self.hold_pose("eat", 2400)
         self.spawn_food(4)
-        self.say(random.choice(FEED_LINES))
+        self.say(FEED_LINES)
         self.save_progress()
 
     def spawn_food(self, n):
@@ -1005,13 +1037,13 @@ class ShirokoPet(QWidget):
         cur = self.anchor.x()
         target = lo if (cur - lo) > (hi - cur) else hi
         if abs(target - cur) < 200:
-            self.say("这里太窄了，骑不起来。")
+            self.say(("sad", "这里太窄了，骑不起来。"))
             return
         self.counters["rides"] += 1
         self.add_affection(1.2)
         self.stats["energy"] = clamp(self.stats["energy"] - 6)
         self.start_walk(announce=False, target=target, dash=True)
-        self.say(random.choice(DASH_LINES))
+        self.say(DASH_LINES)
 
     # ---------------- 猜拳 ----------------
     def play_rps(self):
@@ -1032,15 +1064,15 @@ class ShirokoPet(QWidget):
             self.add_affection(1.4)
             self.tilt_vel += random.choice([-0.8, 0.8])
             self.hold_pose("sad", 2000)
-            self.say(random.choice(RPS_SHE_LOST))
+            self.say(RPS_SHE_LOST)
         elif result == "lose":
             self.stats["mood"] = clamp(self.stats["mood"] + 3)
             self.add_affection(0.8)
             self.make_happy()
-            self.say(random.choice(RPS_SHE_WON))
+            self.say(RPS_SHE_WON)
         else:
             self.add_affection(0.5)
-            self.say(random.choice(RPS_DRAW))
+            self.say(RPS_DRAW)
         self.save_progress()
 
     # ---------------- 连点 ----------------
@@ -1061,7 +1093,7 @@ class ShirokoPet(QWidget):
         self.squash = -0.16
         self.squash_vel = 0.0
         self.hold_pose("angry", 2600)
-        self.say(random.choice(ANGRY_LINES))
+        self.say(ANGRY_LINES)
 
     # ---------------- 形态（皮肤） ----------------
     def load_skin(self, key):
@@ -1134,7 +1166,7 @@ class ShirokoPet(QWidget):
         save_config(self.cfg)
         self.build_tray()
         self.go_home()
-        self.say(self.skin["intro"])
+        self.say(("happy", self.skin["intro"]))
         self.update()
 
     def _clamp_to_screen(self, pt):
@@ -1180,11 +1212,11 @@ class ShirokoPet(QWidget):
             self.cfg["home_y"] = self.home.y()
             save_config(self.cfg)
         if notify:
-            self.say(random.choice([
-                "这个大小合适吗？",
-                "再大就放不下了。",
-                "这样看得清我吧。",
-            ]))
+            self.say([
+                ("talk", "这个大小合适吗？"),
+                ("surprised", "再大就放不下了。"),
+                ("happy", "这样看得清我吧。"),
+            ])
         self.update()
 
     def _sync_size_menu(self):
@@ -1346,9 +1378,35 @@ class ShirokoPet(QWidget):
         self.menu.exec(ev.globalPos())
 
     # ---------------- 气泡 ----------------
-    def say(self, text=None):
-        self.bubble = Bubble(text or random.choice(LINES))
+    def say(self, src=None):
+        """说一句话，并摆出和这句话相配的表情。
+
+        src 可以是：
+          - None      → 从日常语料里随便挑一句
+          - 字符串     → 只说话，姿势不变
+          - (姿势, 台词[, 小动作]) → 说话的同时摆出这个姿势
+          - 上面这种列表 → 随机挑一条
+        气泡和姿势用同一个时长，话说完姿势就收回，不会话都说完了还挂着表情。
+        """
+        if src is None:
+            src = LINES
+        pose = action = None
+        if isinstance(src, str):
+            text = src
+        elif isinstance(src, tuple):
+            pose = src[0]
+            text = src[1]
+            action = src[2] if len(src) > 2 else None
+        else:
+            pose, text, action = pick_line(src)
+
+        ms = max(2200, min(6200, 1300 + len(text) * 110))
+        self.bubble = Bubble(text, ms)
         self.wake_up()
+        if action:
+            self.play(action)
+        if pose:
+            self.hold_pose(pose, ms)
         self.update()
 
     # ---------------- 主循环 ----------------
@@ -1483,7 +1541,7 @@ class ShirokoPet(QWidget):
                     and not self.dragging and not self.demo):
                 self.hungry_cd = 120000
                 if not self.sleeping:
-                    self.say(random.choice(HUNGRY_LINES))
+                    self.say(HUNGRY_LINES)
 
         # 定期存档
         self.save_acc += dt
@@ -1689,7 +1747,7 @@ class ShirokoPet(QWidget):
             self.walk_cd = 90000      # 溜达完至少隔 90 秒才会再走
         self.wake_up()
         if announce and random.random() < 0.6:
-            self.say(random.choice(WALK_LINES))
+            self.say(WALK_LINES)
 
     def step_walk(self, dt):
         dx = self.walk_target - self.anchor.x()
@@ -1704,7 +1762,7 @@ class ShirokoPet(QWidget):
             self.squash_vel = 0.0
             self.next_action_ms = random.randint(3500, 8000)
             if was_dash:
-                self.say(random.choice(DASH_END_LINES))
+                self.say(DASH_END_LINES)
             if self.returning:
                 # 已经回到家
                 self.returning = False
@@ -1743,7 +1801,7 @@ class ShirokoPet(QWidget):
             # 有专门的摸头立绘就用它，没有就用害羞
             self.hold_pose("pat" if "pat" in self.poses else "shy", 1500)
         if pat and random.random() < 0.45:
-            self.say(random.choice(PAT_LINES))
+            self.say(PAT_LINES)
 
     def spawn_hearts(self, n):
         cx = self.width() / 2.0
@@ -2088,7 +2146,7 @@ class ShirokoPet(QWidget):
         self.hop_vel -= 3.0
         self.make_happy()
         self.hold_pose("surprised", 900)
-        self.say("诶？要抱抱吗……")
+        self.say(("shy", "诶？要抱抱吗……"))
         ev.accept()
 
     def enterEvent(self, ev):
