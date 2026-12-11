@@ -25,11 +25,14 @@ import ctypes
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF
 from PySide6.QtGui import (QPixmap, QPainter, QIcon, QAction, QColor, QFont,
-                           QPainterPath, QPen, QBrush, QFontMetrics,
+                           QPainterPath, QPen, QBrush, QFontMetrics, QImage,
                            QRadialGradient, QLinearGradient, QPolygonF)
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu,
                                QPushButton, QLabel, QVBoxLayout, QHBoxLayout,
-                               QSizePolicy)
+                               QSizePolicy, QDialog, QComboBox, QPlainTextEdit,
+                               QFileDialog, QTableWidget, QTableWidgetItem,
+                               QSpinBox, QMessageBox, QCheckBox, QLineEdit,
+                               QAbstractItemView)
 
 if getattr(sys, "frozen", False):
     # PyInstaller 打包后：素材在 _internal 里，存档要写在 exe 旁边
@@ -543,6 +546,136 @@ STAT_META = [
 ]
 
 
+# ---------------- 自定义语料 / 动作样式 ----------------
+# 两个文件都放在 exe 旁边（源码运行时放在项目根目录），U 盘整个文件夹拷走就能带走。
+CORPUS_PATH = os.path.join(BASE, "custom_lines.json")
+STYLES_PATH = os.path.join(BASE, "custom_styles.json")
+USER_STYLES_DIR = os.path.join(BASE, "user_styles")
+
+# 分类名 -> 运行时真正被读取的语料列表。输入 / 输出都用中文分类名。
+CORPUS_POOLS = [
+    ("日常闲聊", LINES),
+    ("摸头反应", PAT_LINES),
+    ("散步时", WALK_LINES),
+    ("饿了", HUNGRY_LINES),
+    ("吃东西", FEED_LINES),
+    ("吃饱了", FULL_LINES),
+    ("骑车", DASH_LINES),
+    ("骑到终点", DASH_END_LINES),
+    ("深夜", NIGHT_LINES),
+    ("疲惫", TIRED_LINES),
+    ("生气", ANGRY_LINES),
+    ("猜拳赢了", RPS_SHE_WON),
+    ("猜拳输了", RPS_SHE_LOST),
+    ("猜拳平局", RPS_DRAW),
+]
+# 帽子专属语料在 HAT_LINES 里，按「帽子：<形态名>」单独编辑
+BUILTIN_POOLS = {name: list(pool) for name, pool in CORPUS_POOLS}
+BUILTIN_HATS = {k: list(v) for k, v in HAT_LINES.items()}
+
+
+def normalize_line(text):
+    """一行输入 -> 语料条目。支持「姿势|台词」和「姿势|台词|动作」。"""
+    text = (text or "").strip()
+    if not text:
+        return None
+    parts = [p.strip() for p in text.split("|")]
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return (parts[0], parts[1])
+    return (parts[0], parts[1], parts[2])
+
+
+def line_to_text(entry):
+    """语料条目 -> 一行可编辑文本。"""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, (list, tuple)):
+        return "|".join(str(x) for x in entry)
+    return str(entry)
+
+
+def read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else default
+    except Exception:
+        return default
+
+
+def write_json(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def apply_corpus(data=None):
+    """把自定义语料覆盖到运行时列表上；先还原内置，避免重复叠加。"""
+    data = read_json(CORPUS_PATH, {}) if data is None else data
+    # 编辑过的分类以用户写下的整份列表为准（可以删掉不喜欢的句子）；没编辑的保留内置
+    for name, pool in CORPUS_POOLS:
+        if name in data:
+            extra = data[name]
+            entries = [normalize_line(x) for x in extra] if isinstance(extra, list) else []
+            pool[:] = [e for e in entries if e is not None]
+        else:
+            pool[:] = BUILTIN_POOLS[name]
+    # 帽子专属：key 用「帽子：xxx」，xxx 和形态菜单里的 key 一致
+    for key, base in BUILTIN_HATS.items():
+        category = "帽子：" + key
+        if category in data:
+            extra = data[category]
+            entries = [normalize_line(x) for x in extra] if isinstance(extra, list) else []
+            HAT_LINES[key][:] = [e for e in entries if e is not None]
+        else:
+            HAT_LINES[key][:] = base
+    for category, extra in data.items():
+        if not category.startswith("帽子：") or category[3:] in BUILTIN_HATS:
+            continue
+        key = category[3:]
+        entries = [normalize_line(x) for x in extra] if isinstance(extra, list) else []
+        HAT_LINES[key] = [e for e in entries if e is not None]
+
+
+def load_custom_styles():
+    """读 custom_styles.json，把导入的动作样式注册成可切换的形态。"""
+    data = read_json(STYLES_PATH, {})
+    count = 0
+    for key, cfg in data.items():
+        if not isinstance(cfg, dict) or not key.startswith("custom_"):
+            continue
+        d = os.path.join(USER_STYLES_DIR, key)
+        if not os.path.isdir(d) or not os.path.isfile(os.path.join(d, "idle.png")):
+            continue
+        skin = dict(cfg)
+        skin["dir"] = os.path.join("user_styles", key)
+        skin["abs_dir"] = d
+        skin.setdefault("label", key[7:])
+        skin.setdefault("menu", [])
+        skin.setdefault("antic", [])
+        skin.setdefault("map", {})
+        skin.setdefault("sleep", [])
+        skin.setdefault("sleep_zzz", [])
+        skin.setdefault("pad_top", 46)
+        skin.setdefault("roam_pose", None)
+        skin.setdefault("intro", "换上「%s」了。" % skin["label"])
+        SKINS[key] = skin
+        if key not in SKIN_ORDER:
+            SKIN_ORDER.append(key)
+        count += 1
+    return count
+
+
+# 启动时先把用户的 JSON 合并进来：下面所有语料池 / 菜单都直接读这些列表
+apply_corpus()
+load_custom_styles()
+
+
 def any_key_pressed():
     keys = [0x20, 0x0D, 0x1B, 0x10, 0x11, 0x12, 0x09, 0x08,
             0x25, 0x26, 0x27, 0x28]
@@ -934,6 +1067,364 @@ class RPSPanel(QWidget):
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor(196, 206, 226, 220), 1.4))
         p.drawRoundedRect(card, 18, 18)
+
+
+class CorpusDialog(QDialog):
+    """语料库设置：分分类编辑台词，支持 JSON 导入 / 导出。"""
+
+    def __init__(self, pet):
+        super().__init__(pet)
+        self.pet = pet
+        self.setWindowTitle("语料库设置")
+        self.resize(620, 520)
+        self.data = read_json(CORPUS_PATH, {})
+
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("分类："))
+        self.cat = QComboBox()
+        names = [n for n, _ in CORPUS_POOLS]
+        names += ["帽子：" + k for k in SKINS]
+        self.cat.addItems(names)
+        self.cat.currentTextChanged.connect(self.show_category)
+        top.addWidget(self.cat, 1)
+        lay.addLayout(top)
+
+        self.edit = QPlainTextEdit()
+        self.edit.setPlaceholderText("一行一句。需要指定表情时写成：happy|台词|小动作（后两段可省略）")
+        lay.addWidget(self.edit, 1)
+        hint = QLabel(
+            "可用表情：idle / talk / happy / sad / angry / cry / shy / surprised / "
+            "eat / drink / phone / sleigh / blink / walk\n"
+            "小动作可写：stretch / wave / nod / hop（留空就不做）\n"
+            "格式：台词  或  表情|台词  或  表情|台词|小动作")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        row = QHBoxLayout()
+        b_import = QPushButton("导入 JSON…")
+        b_import.clicked.connect(self.import_json)
+        b_export = QPushButton("导出 JSON…")
+        b_export.clicked.connect(self.export_json)
+        b_cancel = QPushButton("取消")
+        b_cancel.clicked.connect(self.reject)
+        b_save = QPushButton("保存")
+        b_save.clicked.connect(self.save)
+        for b in (b_import, b_export, b_cancel, b_save):
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.show_category(self.cat.currentText())
+
+    def show_category(self, name):
+        if not name:
+            return
+        lines = self.data.get(name)
+        if lines is None:
+            if name.startswith("帽子："):
+                base = HAT_LINES.get(name[3:], [])
+            else:
+                base = dict(CORPUS_POOLS).get(name, [])
+            lines = base
+        self.edit.setPlainText("\n".join(line_to_text(x) for x in lines))
+
+    def collect(self):
+        entries = [normalize_line(s) for s in self.edit.toPlainText().splitlines()]
+        self.data[self.cat.currentText()] = [e for e in entries if e is not None]
+
+    def save(self):
+        self.collect()
+        if not write_json(CORPUS_PATH, self.data):
+            QMessageBox.warning(self, "语料库", "写入 custom_lines.json 失败，请检查目录权限。")
+            return
+        apply_corpus(self.data)
+        self.pet.reload_corpus()
+        self.accept()
+
+    def export_json(self):
+        self.collect()
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出语料库", os.path.join(BASE, "custom_lines.json"), "JSON (*.json)")
+        if path:
+            write_json(path, self.data)
+
+    def import_json(self):
+        path, _ = QFileDialog.getOpenFileName(self, "导入语料库", BASE, "JSON (*.json)")
+        if not path:
+            return
+        data = read_json(path, {})
+        if not data:
+            QMessageBox.warning(self, "语料库", "这个文件里没有可识别的语料。")
+            return
+        self.data.update(data)
+        self.show_category(self.cat.currentText())
+
+
+class StyleDialog(QDialog):
+    """导入动作样式：选一整个文件夹，或一张排好版的总表自动切成格子。"""
+
+    def __init__(self, pet):
+        super().__init__(pet)
+        self.pet = pet
+        self.setWindowTitle("导入动作样式")
+        self.resize(680, 560)
+        self.source_files = []      # [(来源路径, 建议动作名, 菜单名)]
+        self.sheet_path = None
+
+        lay = QVBoxLayout(self)
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("样式名称："))
+        self.name = QLineEdit("我的白子")
+        r1.addWidget(self.name, 1)
+        lay.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        b_folder = QPushButton("从文件夹导入 PNG…")
+        b_folder.clicked.connect(self.pick_folder)
+        b_sheet = QPushButton("从立绘总表切图…")
+        b_sheet.clicked.connect(self.pick_sheet)
+        r2.addWidget(b_folder)
+        r2.addWidget(b_sheet)
+        r2.addStretch(1)
+        lay.addLayout(r2)
+
+        r3 = QHBoxLayout()
+        r3.addWidget(QLabel("总表行/列："))
+        self.rows = QSpinBox(); self.rows.setRange(1, 20); self.rows.setValue(3)
+        self.cols = QSpinBox(); self.cols.setRange(1, 20); self.cols.setValue(6)
+        r3.addWidget(self.rows); r3.addWidget(QLabel("×")); r3.addWidget(self.cols)
+        r3.addWidget(QLabel("底部裁掉："))
+        self.crop = QSpinBox(); self.crop.setRange(0, 400); self.crop.setValue(0)
+        r3.addWidget(self.crop); r3.addWidget(QLabel("px"))
+        self.rows.valueChanged.connect(self.reslice)
+        self.cols.valueChanged.connect(self.reslice)
+        self.crop.valueChanged.connect(self.reslice)
+        r3.addStretch(1)
+        lay.addLayout(r3)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["图片 / 格子", "动作名", "菜单显示名（空=不显示）"])
+        self.table.horizontalHeader().setStretchLastSection(True)
+        lay.addWidget(self.table, 1)
+        self.status = QLabel("先选文件夹或总表；动作名可以自己改。角色必须有 idle 这张。")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+
+        r4 = QHBoxLayout()
+        self.pad = QComboBox()
+        self.pad.addItem("全身像（气泡高一点）", 46)
+        self.pad.addItem("半身像（气泡贴顶）", 64)
+        r4.addWidget(QLabel("头顶留白：")); r4.addWidget(self.pad)
+        r4.addStretch(1)
+        b_cancel = QPushButton("取消"); b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("导入"); b_ok.clicked.connect(self.do_import)
+        r4.addWidget(b_cancel); r4.addWidget(b_ok)
+        lay.addLayout(r4)
+
+    def pick_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "选择放着 PNG 的文件夹", BASE)
+        if not d:
+            return
+        self.sheet_path = None
+        files = sorted(f for f in os.listdir(d) if f.lower().endswith(".png")
+                       and not f.startswith("_"))
+        self.source_files = []
+        for fn in files:
+            pose = fn[:-4]
+            self.source_files.append((os.path.join(d, fn), pose, pose))
+        self.fill_table()
+
+    def pick_sheet(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择立绘总表", BASE, "图片 (*.png *.jpg *.jpeg *.webp)")
+        if not path:
+            return
+        self.sheet_path = path
+        self.reslice()
+
+    def reslice(self):
+        if not self.sheet_path:
+            return
+        self.source_files = []
+        for r in range(self.rows.value()):
+            for c in range(self.cols.value()):
+                n = "r%dc%d" % (r + 1, c + 1)
+                self.source_files.append((self.sheet_path, n, n))
+        self.fill_table()
+
+    def fill_table(self):
+        self.table.setRowCount(0)
+        for path, pose, label in self.source_files:
+            i = self.table.rowCount()
+            self.table.insertRow(i)
+            it = QTableWidgetItem(os.path.basename(path) if not self.sheet_path else pose)
+            it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 0, it)
+            self.table.setItem(i, 1, QTableWidgetItem(pose))
+            self.table.setItem(i, 2, QTableWidgetItem(label))
+        self.status.setText("共 %d 张。动作名建议用 idle / talk / happy / sad / angry / cry / "
+                            "shy / surprised / eat / drink / phone / sleep 这些逻辑名。"
+                            % len(self.source_files))
+
+    def collect(self):
+        out = []
+        for i, (path, _pose, _label) in enumerate(self.source_files):
+            pose = (self.table.item(i, 1).text() if self.table.item(i, 1) else "").strip()
+            label = (self.table.item(i, 2).text() if self.table.item(i, 2) else "").strip()
+            if pose:
+                out.append((path, pose, label))
+        return out
+
+    def do_import(self):
+        items = self.collect()
+        if not items:
+            QMessageBox.warning(self, "导入", "没有可导入的图片。")
+            return
+        raw_name = self.name.text().strip() or "我的白子"
+        key = "custom_" + ("".join(ch for ch in raw_name if ch.isalnum() or ch in "_-") or "style")
+        target = os.path.join(USER_STYLES_DIR, key)
+        try:
+            os.makedirs(target, exist_ok=True)
+            if self.sheet_path:
+                self.slice_sheet(target)
+            else:
+                for path, pose, _ in items:
+                    pm = QPixmap(path)
+                    if not pm.isNull():
+                        pm.save(os.path.join(target, pose + ".png"))
+            self.write_meta(target)
+        except Exception as exc:
+            QMessageBox.warning(self, "导入", "处理图片失败：%s" % exc)
+            return
+        if not os.path.isfile(os.path.join(target, "idle.png")):
+            QMessageBox.warning(self, "导入", "没有 idle.png，请把至少一张图的动作名改成 idle。\n"
+                                              "文件在：%s" % target)
+            return
+        cfg = read_json(STYLES_PATH, {})
+        poses = [p for _, p, _ in items]
+        menu = [[p, lab] for _, p, lab in items if lab]
+        sleep = [p for p in poses if p.startswith("sleep") or p == "doze"]
+        cfg[key] = {
+            "label": raw_name,
+            "menu": menu,
+            "antic": [p for p in poses if p in menu],
+            "map": {},
+            "sleep": sleep,
+            "sleep_zzz": [p for p in sleep if p == "sleep"],
+            "roam_pose": "walk" if "walk" in poses else None,
+            "pad_top": int(self.pad.currentData()),
+            "intro": "换上「%s」了。" % raw_name,
+        }
+        if not write_json(STYLES_PATH, cfg):
+            QMessageBox.warning(self, "导入", "写入 custom_styles.json 失败。")
+            return
+        load_custom_styles()
+        self.pet.refresh_styles()
+        QMessageBox.information(self, "导入", "已导入 %d 张图，可在「换帽子」菜单里切换。" % len(items))
+        self.accept()
+
+    def slice_sheet(self, target):
+        img = QImage(self.sheet_path).convertToFormat(QImage.Format_RGBA8888)
+        rows, cols = self.rows.value(), self.cols.value()
+        cw, ch = img.width() // cols, img.height() // rows
+        crop = min(self.crop.value(), ch - 1)
+        bg = img.pixelColor(2, 2)
+        br, bg_, bb = bg.red(), bg.green(), bg.blue()
+        for i, (path, pose, _lab) in enumerate(self.source_files):
+            item = self.table.item(i, 1)
+            pose = item.text().strip() if item and item.text().strip() else pose
+            r, c = divmod(i, cols)
+            cell = img.copy(c * cw, r * ch, cw, ch - crop)
+            w, h = cell.width(), cell.height()
+            raw = bytearray(cell.constBits().tobytes())
+            # 从四边灌「和角落颜色接近」的像素，只抠背景，不动角色
+            near = bytearray(w * h)
+            def similar(i):
+                if raw[i * 4 + 3] < 8:
+                    return False
+                return (abs(raw[i * 4] - br) + abs(raw[i * 4 + 1] - bg_) +
+                        abs(raw[i * 4 + 2] - bb)) < 42
+            stack = []
+            for x in range(w):
+                stack += [x, (h - 1) * w + x]
+            for y in range(h):
+                stack += [y * w, y * w + w - 1]
+            for i in stack:
+                if not near[i] and similar(i):
+                    near[i] = 1
+            while stack:
+                i = stack.pop()
+                x, y = i % w, i // w
+                for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= nx < w and 0 <= ny < h:
+                        j = ny * w + nx
+                        if not near[j] and similar(j):
+                            near[j] = 1
+                            stack.append(j)
+            for i in range(w * h):
+                if near[i]:
+                    raw[i * 4 + 3] = 0
+            out = QImage(bytes(raw), w, h, QImage.Format_RGBA8888)
+            out.save(os.path.join(target, pose + ".png"))
+
+    def write_meta(self, target):
+        meta = {}
+        for fn in os.listdir(target):
+            if not fn.lower().endswith(".png"):
+                continue
+            img = QImage(os.path.join(target, fn)).convertToFormat(QImage.Format_RGBA8888)
+            top = img.height()
+            for y in range(img.height()):
+                line = img.constScanLine(y)
+                if any(line[x * 4 + 3] > 12 for x in range(img.width())):
+                    top = y
+                    break
+            meta[fn[:-4]] = {"top": top, "h": img.height(), "w": img.width()}
+        with open(os.path.join(target, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+
+
+class QuickLineDialog(QDialog):
+    """临时说一句自定义台词，还能顺手存进语料库。"""
+
+    def __init__(self, pet):
+        super().__init__(pet)
+        self.pet = pet
+        self.setWindowTitle("说句自定义")
+        self.resize(460, 240)
+        lay = QVBoxLayout(self)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("表情："))
+        self.pose = QComboBox()
+        choices = ["idle", "talk", "happy", "sad", "angry", "cry", "shy",
+                   "surprised", "eat", "drink", "phone", "sleigh"]
+        choices += [p for p in pet.poses if p not in choices]
+        self.pose.addItems(choices)
+        row.addWidget(self.pose, 1)
+        lay.addLayout(row)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText("输入想让她说的话")
+        lay.addWidget(self.text, 1)
+        self.remember = QCheckBox("同时存入语料库（日常闲聊）")
+        lay.addWidget(self.remember)
+        row2 = QHBoxLayout()
+        b_cancel = QPushButton("取消"); b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("说一句"); b_ok.clicked.connect(self.speak)
+        row2.addStretch(1); row2.addWidget(b_cancel); row2.addWidget(b_ok)
+        lay.addLayout(row2)
+
+    def speak(self):
+        text = self.text.toPlainText().strip()
+        if not text:
+            return
+        pose = self.pose.currentText()
+        self.pet.say((pose, text))
+        if self.remember.isChecked():
+            data = read_json(CORPUS_PATH, {})
+            pool = data.setdefault("日常闲聊", [line_to_text(e) for e in LINES])
+            pool.append("%s|%s" % (pose, text))
+            write_json(CORPUS_PATH, data)
+            apply_corpus(data)
+            self.pet.reload_corpus()
+        self.accept()
 
 
 class ShirokoPet(QWidget):
@@ -1393,7 +1884,8 @@ class ShirokoPet(QWidget):
         每个形态用 map 把它翻成自己那套图的文件名；没写的就用同名文件。
         """
         skin = SKINS[key]
-        d = os.path.join(ASSETS, skin["dir"])
+        # 导入的样式放在 exe 旁边，内置样式还是从 _internal/assets 读
+        d = skin.get("abs_dir") or os.path.join(ASSETS, skin["dir"])
         raw = {}
         try:
             files = sorted(os.listdir(d))
@@ -1436,8 +1928,9 @@ class ShirokoPet(QWidget):
         self.skin = skin
         # 闲聊语料 = 通用 + 这顶帽子专属
         self.idle_pool = list(LINES) + list(HAT_LINES.get(key, []))
-        # 只有第一套形态才把用户额外丢进来的图列进菜单
-        self.extra_poses = [n for n in raw if n not in POSE_NAMES] if key == "classic" else []
+        # 内置第一套、以及用户导入的样式：菜单里列出所有额外动作
+        self.extra_poses = ([n for n in raw if n not in POSE_NAMES]
+                            if key == "classic" or key.startswith("custom_") else [])
 
         ref = poses["idle"]
         self.disp_w = int(ref.width() * self.scale)
@@ -1476,6 +1969,30 @@ class ShirokoPet(QWidget):
         except ValueError:
             i = 0
         self.switch_skin(SKIN_ORDER[i])
+
+    # ---------------- 自定义：语料库 / 动作样式 ----------------
+    def reload_corpus(self):
+        """语料改完后重建闲聊池；其它池是模块级列表，apply_corpus 已就地更新。"""
+        self.idle_pool = list(LINES) + list(HAT_LINES.get(self.skin_key, []))
+        self.build_tray()
+
+    def refresh_styles(self):
+        """导入新样式后刷新托盘，并让菜单里的当前项对得上。"""
+        self.cfg["skin"] = self.skin_key
+        save_config(self.cfg)
+        self.build_tray()
+
+    def open_corpus(self):
+        dlg = CorpusDialog(self)
+        dlg.exec()
+
+    def open_style_import(self):
+        dlg = StyleDialog(self)
+        dlg.exec()
+
+    def open_quick_line(self):
+        dlg = QuickLineDialog(self)
+        dlg.exec()
 
     def _clamp_to_screen(self, pt):
         """把窗口左上角收进屏幕可用区，免得放大或换形态后压到任务栏。"""
@@ -1583,6 +2100,12 @@ class ShirokoPet(QWidget):
         act_reset.triggered.connect(self.reset_home)
         act_say = QAction("让她说句话", self)
         act_say.triggered.connect(lambda: self.say())
+        act_quick = QAction("说句自定义…", self)
+        act_quick.triggered.connect(self.open_quick_line)
+        act_corpus = QAction("语料库设置…", self)
+        act_corpus.triggered.connect(self.open_corpus)
+        act_style = QAction("导入动作样式…", self)
+        act_style.triggered.connect(self.open_style_import)
         act_hide = QAction("隐藏 / 显示", self)
         act_hide.triggered.connect(self.toggle_visible)
         act_quit = QAction("退出", self)
@@ -1666,6 +2189,9 @@ class ShirokoPet(QWidget):
         self.menu.addAction(act_reset)
         self.menu.addSeparator()
         self.menu.addAction(act_say)
+        self.menu.addAction(act_quick)
+        self.menu.addAction(act_corpus)
+        self.menu.addAction(act_style)
         self.menu.addAction(act_hide)
         self.menu.addSeparator()
         self.menu.addAction(act_quit)
