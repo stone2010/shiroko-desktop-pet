@@ -842,7 +842,7 @@ RPS_DRAW = [
 ]
 
 # 逗老师的一组：日常闲聊里会按权重多抽几次，比普通陈述句更常出现。
-# 只到「逗你 / 害羞 / 撒娇」为止，不写越界的内容。
+# 亲密到「情侣间的玩笑」为止：吃醋、专属感、撒娇、改口叫名字，不写越界内容。
 TEASE_LINES = [
     ("shy", "盯着我看了多久？……别装。"),
     ("happy", "你在等我先开口，对吧。"),
@@ -889,10 +889,46 @@ TEASE_LINES = [
     ("happy", "要不要先答应我一个条件？"),
     ("shy", "我数三下，你就得夸我。"),
     ("angry", "不许走神。看这里。"),
+    # ---- 更亲密：情侣间的玩笑 ----
+    ("shy", "别叫老师了……叫我名字。"),
+    ("shy", "叫一次我的名字，就一次。"),
+    ("happy", "你今天只对我一个人这么温柔吧？"),
+    ("angry", "刚才在看谁？……我看见了。"),
+    ("shy", "别对别人笑成那样。"),
+    ("angry", "我的饭团可以给，别的不行。"),
+    ("shy", "这个位置，只留给你。"),
+    ("happy", "我们的默契，别人比不了。"),
+    ("shy", "你再靠过来……我就不装镇定了。"),
+    ("happy", "下班了，就快点回到我这儿来。"),
+    ("shy", "只有你，我才愿意放宽规矩。"),
+    ("happy", "今天也，只看着我一个人吧。"),
+    ("shy", "牵一下手……不行就算了，当我没说。"),
+    ("angry", "不许把我让给别人。"),
+    ("shy", "你身上，怎么有别的味道？……骗你的。"),
+    ("happy", "你记得我随口说的每句话。我知道。"),
+    ("shy", "我记性不好，但你的事都记得。"),
+    ("happy", "别人喊我我不应，你喊我就回头。"),
+    ("shy", "再看我就……不理你了哦。"),
+    ("angry", "不许和别人聊得那么开心。"),
+    ("shy", "我吃醋了。你自己哄。"),
+    ("happy", "想听我说喜欢你？……才不呢。逗你的。"),
+    ("shy", "头可以摸，别得寸进尺哦。"),
+    ("happy", "你今天，是我的。一整天都是。"),
+    ("shy", "要是哪天我不在了，你会想我吧？"),
+    ("happy", "不用找了，我一直在你旁边。"),
+    ("shy", "我们是……特别的关系，对吧。"),
+    ("angry", "答案只能有一个，而且是和我有关。"),
+    ("happy", "跟你待着，比执行任务还安心。"),
+    ("shy", "你把我的帽子摘下来的时候……轻一点。"),
+    ("happy", "眼光不错，挑了我。"),
+    ("shy", "别走……再陪我一会儿，就一会儿。"),
+    ("angry", "不许只把我当桌宠。"),
+    ("happy", "明天、后天、大后天，都要来哦。"),
+    ("shy", "这种话……只对你一个人说。"),
 ]
 
-# 抽闲聊时，逗人的句子按这个倍数重复放进池子（约占四分之一）
-TEASE_WEIGHT = 2
+# 抽闲聊时，逗人的句子按这个倍数重复放进池子（约占一半）
+TEASE_WEIGHT = 3
 
 
 def build_idle_pool(key):
@@ -1183,6 +1219,133 @@ class Bubble:
     def tick(self, dt):
         self.life -= dt
         return self.life > 0
+
+
+class BubbleOverlay(QWidget):
+    """独立的台词气泡窗口。
+
+    以前气泡画在桌宠本体上，本体窗口只有「立绘宽 + 12px」，人物缩小后
+    气泡比窗口还宽，长句的右侧就被裁掉了。现在用单独的置顶透明小窗画气泡，
+    宽度随文字自适应、整块夹在屏幕内，鼠标完全穿透，不会挡着点她或点桌面。
+    """
+    FONT_SIZE = 10
+    PAD_X, PAD_Y = 14, 9
+    TAIL_H = 13
+    MAX_W = 420          # 超过这个宽度就换行
+
+    def __init__(self, pet):
+        super().__init__()
+        self.pet = pet
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.text = ""
+        self.alpha = 255
+        self.lines = []
+        self.bw = 0
+        self.bh = 0
+        self.tip_lx = 0.0        # 尖角尖端在气泡窗口内的 x
+        self.hide()
+
+    def set_top(self, on):
+        flags = self.windowFlags()
+        if on:
+            flags |= Qt.WindowStaysOnTopHint
+        else:
+            flags &= ~Qt.WindowStaysOnTopHint
+        was = self.isVisible()
+        self.setWindowFlags(flags)
+        if was:
+            self.show()
+
+    def show_bubble(self, text, alpha, tip_gx, tip_gy):
+        """按文字和头顶尖角的全局位置摆好气泡。"""
+        self.text = text
+        self.alpha = alpha
+        font = QFont("Microsoft YaHei UI", self.FONT_SIZE)
+        self.setFont(font)
+        fm = QFontMetrics(font)
+        pad_x, pad_y = self.PAD_X, self.PAD_Y
+
+        if fm.horizontalAdvance(text) + pad_x * 2 <= self.MAX_W:
+            self.lines = [text]
+            tw = fm.horizontalAdvance(text)
+        else:
+            # 按字符折行，保证每个字都显示出来
+            self.lines = []
+            cur = ""
+            for ch in text:
+                if cur and fm.horizontalAdvance(cur + ch) + pad_x * 2 > self.MAX_W:
+                    self.lines.append(cur)
+                    cur = ch
+                else:
+                    cur += ch
+            if cur:
+                self.lines.append(cur)
+            # 别把单个收尾标点甩到新的一行
+            if len(self.lines) >= 2 and len(self.lines[-1]) == 1 \
+                    and self.lines[-1] in "。！？…、，,.!?":
+                self.lines[-2] += self.lines[-1]
+                self.lines.pop()
+            tw = max(fm.horizontalAdvance(l) for l in self.lines)
+
+        self.bw = int(tw + pad_x * 2)
+        self.bh = int(fm.height() * len(self.lines) + pad_y * 2)
+
+        scr = QApplication.primaryScreen().availableGeometry()
+        margin = 6
+        bx = tip_gx - self.bw / 2.0
+        bx = max(scr.left() + margin, min(bx, scr.right() - self.bw - margin))
+        by = tip_gy - self.bh - self.TAIL_H - 10
+        by = max(scr.top() + margin, by)
+        self.tip_lx = max(16.0, min(tip_gx - bx, self.bw - 16.0))
+        self.setGeometry(int(bx), int(by), self.bw, self.bh + self.TAIL_H + 6)
+        if not self.isVisible():
+            self.show()
+        else:
+            self.raise_()
+        self.update()
+
+    def hide_bubble(self):
+        if self.isVisible():
+            self.hide()
+
+    def paintEvent(self, ev):
+        if not self.text or self.alpha <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        r = 12
+        rect = QRectF(0, 0, self.bw, self.bh)
+        tail = QPainterPath()
+        tail.moveTo(self.tip_lx - 9, self.bh - 7)
+        tail.lineTo(self.tip_lx, self.bh + self.TAIL_H)
+        tail.lineTo(self.tip_lx + 9, self.bh - 7)
+        tail.closeSubpath()
+
+        pen = QPen(QColor(140, 165, 205, self.alpha), 2)
+        brush = QBrush(QColor(255, 255, 255, self.alpha))
+        p.setPen(pen)
+        p.setBrush(brush)
+        p.drawRoundedRect(rect, r, r)
+        p.save()
+        p.setClipRect(QRectF(0, self.bh - 1, self.bw, self.TAIL_H + 7))
+        p.setPen(pen)
+        p.setBrush(brush)
+        p.drawPath(tail)
+        p.restore()
+
+        p.setPen(QColor(70, 85, 110, self.alpha))
+        fm = QFontMetrics(self.font())
+        lh = fm.height()
+        top = (self.bh - lh * len(self.lines)) / 2.0
+        for i, line in enumerate(self.lines):
+            p.drawText(QRectF(0, top + i * lh, self.bw, lh),
+                       Qt.AlignCenter, line)
 
 
 class StatusPanel(QWidget):
@@ -1825,7 +1988,8 @@ class ShirokoPet(QWidget):
             self.size_percent = 100
         self.size_percent = max(SIZE_MIN, min(SIZE_MAX, self.size_percent))
         self.scale = self.base_scale * self.size_percent / 100.0
-        self.pad_x = 6
+        # 左右留 24px：半身立绘几乎贴着画布边缘，摇摆/视线/倾斜时不会蹭到窗口被切
+        self.pad_x = 24
         self.pad_top = 46
         self.pad_bottom = 6
         self.poses = {}
@@ -1911,6 +2075,7 @@ class ShirokoPet(QWidget):
         self.press_global = QPoint(0, 0)
         self.moved_dist = 0
         self.bubble = None
+        self.bubble_overlay = BubbleOverlay(self)
 
         # ---- 默认位置（可配置，存在 pet_config.json）----
         self.cfg = load_config()
@@ -2571,6 +2736,7 @@ class ShirokoPet(QWidget):
 
     def quit_app(self):
         self.save_progress()
+        self.bubble_overlay.hide_bubble()
         QApplication.quit()
 
     def toggle_top(self, checked):
@@ -2582,9 +2748,11 @@ class ShirokoPet(QWidget):
             flags &= ~Qt.WindowStaysOnTopHint
         self.setWindowFlags(flags)
         self.show()
+        self.bubble_overlay.set_top(checked)
 
     def toggle_visible(self):
         if self.isVisible():
+            self.bubble_overlay.hide_bubble()
             self.hide()
         else:
             self.show()
@@ -2739,6 +2907,9 @@ class ShirokoPet(QWidget):
         if not self.dragging:
             self.move(self.anchor.x() + int(self.offset.x()),
                       self.anchor.y() + int(self.offset.y()))
+
+        # 独立气泡窗口跟着头顶走：不被本体宽度裁切
+        self.sync_bubble_overlay()
 
         # 姿势变化：记下上一张做交叉淡入，避免表情硬切
         cur_pose = self.current_pose()
@@ -3223,11 +3394,24 @@ class ShirokoPet(QWidget):
         # 飘心
         self.draw_particles(p)
 
-        # 气泡：贴在当前姿势的头顶
-        if self.bubble:
-            top_frac = self.pose_top.get(pose_name, 0.15)
-            head_y = base_y - self.disp_h * (1.0 - top_frac)
-            self.draw_bubble(p, self.width() / 2.0, head_y - 6)
+    def sync_bubble_overlay(self):
+        """把台词气泡交给独立窗口画，位置和淡出跟本体同步。"""
+        ov = getattr(self, "bubble_overlay", None)
+        if ov is None:
+            return
+        if not self.bubble or not self.isVisible():
+            ov.hide_bubble()
+            return
+        ratio = self.bubble.life / self.bubble.max_life
+        alpha = 255 if ratio > 0.2 else int(255 * (ratio / 0.2))
+        pose_name = self.pose_now
+        top_frac = self.pose_top.get(pose_name, 0.15)
+        breath = math.sin(self.phase) * (3.0 if self.sleeping else 2.0)
+        base_y = self.pad_top + self.disp_h + breath + self.hop + self.walk_bob
+        head_y = base_y - self.disp_h * (1.0 - top_frac)
+        tip_gx = self.x() + self.width() / 2.0 + self.sway_x
+        tip_gy = self.y() + head_y - 6
+        ov.show_bubble(self.bubble.text, alpha, tip_gx, tip_gy)
 
     def draw_speed_lines(self, p, cx, base_y):
         """冲刺时在身后拖出几条风线。"""
@@ -3280,53 +3464,7 @@ class ShirokoPet(QWidget):
             p.drawText(QPointF(base_x + ph * 9, base_y - ph * 16), "Z")
         p.restore()
 
-    def draw_bubble(self, p, cx, tip_y):
-        text = self.bubble.text
-        font = QFont("Microsoft YaHei UI", 10)
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        tw = fm.horizontalAdvance(text)
-        th = fm.height()
-        pad_x, pad_y = 14, 9
-        bw = tw + pad_x * 2
-        bh = th + pad_y * 2
-
-        ratio = self.bubble.life / self.bubble.max_life
-        alpha = 255 if ratio > 0.2 else int(255 * (ratio / 0.2))
-
-        bx = cx - bw / 2
-        by = tip_y - bh - 12
-        bx = max(6, min(bx, self.width() - bw - 6))
-        by = max(6, by)
-
-        r = 12
-        rect = QRectF(bx, by, bw, bh)
-
-        # 尖角三角形（上边略伸进气泡内部）
-        tail = QPainterPath()
-        tail.moveTo(cx - 9, by + bh - 7)
-        tail.lineTo(cx, by + bh + 13)
-        tail.lineTo(cx + 9, by + bh - 7)
-        tail.closeSubpath()
-
-        pen = QPen(QColor(140, 165, 205, alpha), 2)
-        brush = QBrush(QColor(255, 255, 255, alpha))
-
-        # 先画气泡主体
-        p.setPen(pen)
-        p.setBrush(brush)
-        p.drawRoundedRect(rect, r, r)
-
-        # 再画尖角：裁剪到气泡下沿以下，白色填充自然覆盖接缝处的描边
-        p.save()
-        p.setClipRect(QRectF(bx - 6, by + bh - 1, bw + 12, 48))
-        p.setPen(pen)
-        p.setBrush(brush)
-        p.drawPath(tail)
-        p.restore()
-
-        p.setPen(QColor(70, 85, 110, alpha))
-        p.drawText(rect, Qt.AlignCenter, text)
+    # 气泡已改由 BubbleOverlay 独立绘制（见 sync_bubble_overlay）
 
     # ---------------- 交互 ----------------
     def mousePressEvent(self, ev):
@@ -3392,6 +3530,7 @@ class ShirokoPet(QWidget):
 
     def closeEvent(self, ev):
         self.save_progress()
+        self.bubble_overlay.hide_bubble()
         super().closeEvent(ev)
 
 
