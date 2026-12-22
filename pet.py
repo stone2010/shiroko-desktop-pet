@@ -841,6 +841,66 @@ RPS_DRAW = [
     ("surprised", "默契？"),
 ]
 
+# 逗老师的一组：日常闲聊里会按权重多抽几次，比普通陈述句更常出现。
+# 只到「逗你 / 害羞 / 撒娇」为止，不写越界的内容。
+TEASE_LINES = [
+    ("shy", "盯着我看了多久？……别装。"),
+    ("happy", "你在等我先开口，对吧。"),
+    ("shy", "再摸头，我可要收费了。"),
+    ("angry", "别以为我没发现你在偷看。"),
+    ("happy", "想让我夸你？……今天表现还行。"),
+    ("shy", "凑这么近，是想听我的心跳吗？"),
+    ("surprised", "你刚才是不是在想我？"),
+    ("talk", "我不说，你自己猜。"),
+    ("happy", "老师，你的耳朵红了。"),
+    ("shy", "别突然叫我名字……会被你吓到。"),
+    ("happy", "今天特别黏我呢。"),
+    ("angry", "再看，我就要收费了。"),
+    ("shy", "你笑起来的样子……我记住了。"),
+    ("talk", "想让我陪你？直说就好。"),
+    ("happy", "嗯？你是在撒娇吗？"),
+    ("shy", "手放那儿，我会分心。"),
+    ("surprised", "你什么时候开始偷看我的？"),
+    ("happy", "被你找到了。我一直在这里。"),
+    ("angry", "别以为笑着就没事。"),
+    ("shy", "再靠近一点……就一点。"),
+    ("happy", "老师，你今天很可爱。"),
+    ("talk", "我说的每句话，你都记着？"),
+    ("shy", "别用那种眼神看我。"),
+    ("happy", "夸我一句，我就教你射击。"),
+    ("surprised", "你居然在害羞？"),
+    ("shy", "……只有你能让我这样。"),
+    ("talk", "要不要猜猜我现在在想什么？"),
+    ("happy", "你过来，我只说一次。", "tilt"),
+    ("angry", "不许再把我和别人比。"),
+    ("shy", "摸头可以，别看我。"),
+    ("happy", "老师，你今天有点不对劲。"),
+    ("surprised", "诶？你刚才在想坏事吧。"),
+    ("talk", "回答我：你是不是想摸我头？"),
+    ("happy", "嗯，乖。今天也听我的。", "look"),
+    ("shy", "别说了……我会当真的。"),
+    ("happy", "有我在，别看向别处。"),
+    ("angry", "注意力，放到我这边来。"),
+    ("shy", "再叫一次我的名字。"),
+    ("talk", "你今天的话变多了呢。"),
+    ("happy", "这样也不错。你只看我。"),
+    ("surprised", "你脸红了？我看见了。"),
+    ("shy", "别突然安静下来……我会想你在想什么。"),
+    ("happy", "要不要先答应我一个条件？"),
+    ("shy", "我数三下，你就得夸我。"),
+    ("angry", "不许走神。看这里。"),
+]
+
+# 抽闲聊时，逗人的句子按这个倍数重复放进池子（约占四分之一）
+TEASE_WEIGHT = 2
+
+
+def build_idle_pool(key):
+    """日常闲聊 = 通用 + 当前帽子专属 + 加权后的逗人台词。"""
+    return (list(LINES) + list(HAT_LINES.get(key, []))
+            + list(TEASE_LINES) * TEASE_WEIGHT)
+
+
 # 属性每分钟自然衰减量
 DECAY = {"hunger": 1.7, "mood": 1.0, "energy": 1.3}
 
@@ -862,6 +922,7 @@ USER_STYLES_DIR = os.path.join(BASE, "user_styles")
 # 分类名 -> 运行时真正被读取的语料列表。输入 / 输出都用中文分类名。
 CORPUS_POOLS = [
     ("日常闲聊", LINES),
+    ("逗老师", TEASE_LINES),
     ("摸头反应", PAT_LINES),
     ("散步时", WALK_LINES),
     ("饿了", HUNGRY_LINES),
@@ -1403,7 +1464,7 @@ class CorpusDialog(QDialog):
         hint = QLabel(
             "可用表情：idle / talk / happy / sad / angry / cry / shy / surprised / "
             "eat / drink / phone / sleigh / blink / walk\n"
-            "小动作可写：stretch / wave / nod / hop（留空就不做）\n"
+            "小动作可写：stretch / tilt / look / sway / hop（留空就不做）\n"
             "格式：台词  或  表情|台词  或  表情|台词|小动作")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -2233,8 +2294,8 @@ class ShirokoPet(QWidget):
         self.pose_top = pose_top
         self.skin_key = key
         self.skin = skin
-        # 闲聊语料 = 通用 + 这顶帽子专属
-        self.idle_pool = list(LINES) + list(HAT_LINES.get(key, []))
+        # 闲聊语料 = 通用 + 这顶帽子专属 + 加权的逗人台词
+        self.idle_pool = build_idle_pool(key)
         # 内置第一套、以及用户导入的样式：菜单里列出所有额外动作
         self.extra_poses = ([n for n in raw if n not in POSE_NAMES]
                             if key == "classic" or key.startswith("custom_") else [])
@@ -2280,7 +2341,7 @@ class ShirokoPet(QWidget):
     # ---------------- 自定义：语料库 / 动作样式 ----------------
     def reload_corpus(self):
         """语料改完后重建闲聊池；其它池是模块级列表，apply_corpus 已就地更新。"""
-        self.idle_pool = list(LINES) + list(HAT_LINES.get(self.skin_key, []))
+        self.idle_pool = build_idle_pool(self.skin_key)
         self.build_tray()
 
     def refresh_styles(self):
